@@ -1,0 +1,5 @@
+# Ignore all files
+*
+
+# But not this gitignore file
+!.gitignore
