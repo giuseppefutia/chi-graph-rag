@@ -6,12 +6,13 @@ To install all the required Python libraries, you can create a virtual environme
 ```bash
 virtualenv -p python3 venv
 source venv/bin/activate
+pip install -r requirements.lock
 ```
 
-# Installation
+You can deploy your Neo4j instance using the `docker-compose.yml` file by running the following command:
 
 ```bash
-pip install -r requirements.lock
+docker-compose up -d
 ```
 
 # Download
