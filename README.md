@@ -32,3 +32,15 @@ You can download the corresponding CSV file with the following command:
 ```bash
 python downloader.py rsxa-ify5 --download --file data/contracts.csv
 ```
+
+# Import
+
+To import your data into Neo4j, you have to run the following command, specifying the import script, the database, and the input file. In case of contracts, you can run the following command:
+
+```bash
+python -m factory.contracts --backend neo4j --file contracts.csv
+```
+
+The graph data model that defines the structure of contract data is the following:
+
+![Contracts Graph Model](image/contracts_graph_model.png)
