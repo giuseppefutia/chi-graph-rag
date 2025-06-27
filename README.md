@@ -33,6 +33,14 @@ You can download the corresponding CSV file with the following command:
 python downloader.py rsxa-ify5 --download --file data/contracts.csv
 ```
 
+All the other files can be downloaded by running this command:
+
+```bash
+python downloader.py ezma-pppn --download --file data/owners.csv
+python downloader.py xzkq-xp2w --download --file data/employees.csv
+python downloader.py uupf-x98q --download --file data/licenses.csv
+```
+
 # Import
 
 To import your data into Neo4j, you have to run the following command, specifying the import script, the database, and the input file. In case of contracts, you can run the following command:
@@ -41,6 +49,16 @@ To import your data into Neo4j, you have to run the following command, specifyin
 python -m factory.contracts --backend neo4j --file contracts.csv
 ```
 
-The graph data model that defines the structure of contract data is the following:
+To incorporate new information into Neo4j, run the following scripts in sequence. These scripts handle both data import, similarity computation, and community detection.
 
-![Contracts Graph Model](image/contracts_graph_model.png)
+```bash
+python -m factory.owners --backend neo4j --file owners.csv
+python -m factory.employees --backend neo4j --file employees.csv
+python -m factory.people_cluster --backend neo4j # community detection of person records
+python -m factory.licenses --backend neo4j --file licenses.csv
+python -m factory.orgs_cluster --backend neo4j # community detection of organization
+```
+
+The graph data model that defines the structure the data is the following:
+
+![Graph Model](image/graph_model.png)
