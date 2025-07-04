@@ -133,26 +133,26 @@ def chi_orgs_similarity_factory(base_importer_cls, backend: str):
             self.batch_store(query, self.get_cluster_rows(), size=size)
         
         def apply_updates(self):
-                logging.info("Creating similarity IS_SIMILAR_TO relationships...")
-                self.create_org_similarity_by_address()
-                
-                logging.info("Creating graph projection...")
-                self.project_graph()
-                
-                logging.info("Running WCC algorithm...")
-                self.run_wcc()
-                
-                logging.info("Deleting projection...")
-                self.delete_projection()
-                
-                logging.info("Creating organization clusters...")
-                self.create_record_clusters()
-                
-                logging.info("Creating connections to clusters...")
-                self.create_connections_to_clusters()
-                
-                logging.info("Creating cluster names...")
-                self.create_final_names_of_clusters()
+            logging.info("Creating similarity IS_SIMILAR_TO relationships...")
+            self.create_org_similarity_by_address()
+            
+            logging.info("Creating graph projection...")
+            self.project_graph()
+            
+            logging.info("Running WCC algorithm...")
+            self.run_wcc()
+            
+            logging.info("Deleting projection...")
+            self.delete_projection()
+            
+            logging.info("Creating organization clusters...")
+            self.create_record_clusters()
+            
+            logging.info("Creating connections to clusters...")
+            self.create_connections_to_clusters()
+            
+            logging.info("Creating cluster names...")
+            self.create_final_names_of_clusters()
 
     return ChicagoOrgsSimilarity
 
