@@ -56,7 +56,8 @@ python -m factory.owners --backend neo4j --file owners.csv
 python -m factory.employees --backend neo4j --file employees.csv
 python -m factory.people_cluster --backend neo4j # community detection of person records
 python -m factory.licenses --backend neo4j --file licenses.csv
-python -m factory.orgs_cluster --backend neo4j # community detection of organization
+python -m factory.orgs_cluster --backend neo4j # community detection of organizations
+python -m factory.dept_cluster --backend neo4j # community detection of departments
 ```
 
 The graph data model that defines the structure the data is the following:
