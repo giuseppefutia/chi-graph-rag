@@ -60,6 +60,6 @@ python -m factory.orgs_cluster --backend neo4j # community detection of organiz
 python -m factory.dept_cluster --backend neo4j # community detection of departments
 ```
 
-The graph data model that defines the structure the data is the following:
+The graph data model that defines the structure of the data is the following:
 
 ![Graph Model](image/graph_model.png)
