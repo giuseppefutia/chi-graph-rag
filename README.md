@@ -63,3 +63,15 @@ python -m factory.dept_cluster --backend neo4j # community detection of departm
 The graph data model that defines the relational structure of the data is the following:
 
 ![Graph Model](image/graph_model.png)
+
+# Analysis
+
+`analysis/01_contracts.ipynb` reports details about contracts data.
+
+`analysis/02_licenses.ipynb` reports details about licenses data.
+
+`analysis/03_clustering.ipynb` shows results related to the clustering process.
+
+`analysis/04_use_cases` shows initial explorations related to specific use cases.
+
+`analysis/05_graphrag` demonstrates some examples on the agent to generate cypher query.
