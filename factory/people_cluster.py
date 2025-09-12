@@ -15,7 +15,7 @@ def chi_people_similarity_factory(base_importer_cls, backend: str):
                   ($nodes IS NULL OR elementId(n) in $nodes)
             RETURN n.id as id
             """
-            with self._driver.session() as session:
+            with self._driver.session(database=self._database)  as session:
                 result = session.run(query, {"nodes": nodes})
                 for record in iter(result):
                     yield dict(record)
@@ -28,19 +28,19 @@ def chi_people_similarity_factory(base_importer_cls, backend: str):
                   ($nodes IS NULL OR elementId(n) in $nodes)
             RETURN COUNT(*) as rows
             """
-            with self._driver.session() as session:
+            with self._driver.session(database=self._database)  as session:
                 return session.run(query, {"nodes": nodes}).single()["rows"]
 
         def get_cluster_rows(self):
             query = """MATCH (n:Person) RETURN DISTINCT n.clusterId as id"""
-            with self._driver.session() as session:
+            with self._driver.session(database=self._database)  as session:
                 result = session.run(query)
                 for record in iter(result):
                     yield dict(record)
 
         def count_cluster_rows(self):
             query = """MATCH (n:Person) RETURN COUNT(DISTINCT n.clusterId) as rows"""
-            with self._driver.session() as session:
+            with self._driver.session(database=self._database)  as session:
                 return session.run(query).single()["rows"]
 
         def create_people_similarity(self, nodes=None):
@@ -72,7 +72,7 @@ def chi_people_similarity_factory(base_importer_cls, backend: str):
             YIELD graphName, nodeCount, relationshipCount
             RETURN graphName, nodeCount, relationshipCount
             """
-            with self._driver.session() as session:
+            with self._driver.session(database=self._database)  as session:
                 session.run(query)
 
         def run_wcc(self):
@@ -80,12 +80,12 @@ def chi_people_similarity_factory(base_importer_cls, backend: str):
             CALL gds.wcc.write('personWcc', { writeProperty: 'componentId' })
             YIELD nodePropertiesWritten, componentCount;
             """
-            with self._driver.session() as session:
+            with self._driver.session(database=self._database)  as session:
                 session.run(query)
 
         def delete_wcc_projection(self):
             query = "CALL gds.graph.drop('personWcc')"
-            with self._driver.session() as session:
+            with self._driver.session(database=self._database)  as session:
                 session.run(query)
 
         def create_record_clusters(self):
@@ -96,7 +96,7 @@ def chi_people_similarity_factory(base_importer_cls, backend: str):
                 {batchSize:10000})
             YIELD batches, total RETURN batches, total
             """
-            with self._driver.session() as session:
+            with self._driver.session(database=self._database)  as session:
                 session.run(query)
 
         def create_connections_to_clusters(self):
@@ -134,7 +134,7 @@ def chi_people_similarity_factory(base_importer_cls, backend: str):
                 { undirectedRelationshipTypes: ['*'] }
             )
             """
-            with self._driver.session() as session:
+            with self._driver.session(database=self._database)  as session:
                 session.run(query)
 
         def run_louvain(self):
@@ -146,7 +146,7 @@ def chi_people_similarity_factory(base_importer_cls, backend: str):
             })
             YIELD communityCount, modularity, modularities
             """
-            with self._driver.session() as session:
+            with self._driver.session(database=self._database)  as session:
                 session.run(query)
 
         def set_louvain_cluster(self):
@@ -154,12 +154,12 @@ def chi_people_similarity_factory(base_importer_cls, backend: str):
             MATCH (p:PersonRecord)
             SET p.louvain = toIntegerList(p.louvainIntermediateCommunities)[0]
             """
-            with self._driver.session() as session:
+            with self._driver.session(database=self._database)  as session:
                 session.run(query)
 
         def delete_louvain_projection(self):
             query = "CALL gds.graph.drop('personLouvain')"
-            with self._driver.session() as session:
+            with self._driver.session(database=self._database)  as session:
                 session.run(query)
         
         def apply_updates(self):

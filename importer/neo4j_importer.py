@@ -18,7 +18,7 @@ class Neo4jBaseImporter(Neo4jGraphDB):
                 yield batch
 
         try:
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 batches = batched(generator, self.batch_size)
 
                 if size:
@@ -38,5 +38,5 @@ class Neo4jBaseImporter(Neo4jGraphDB):
 
     def create_indices(self, indices):
         for index in indices:
-            with self._driver.session() as session:
+            with self._driver.session(database=self._database) as session:
                 session.run(index)

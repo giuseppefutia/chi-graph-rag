@@ -43,7 +43,7 @@ def chi_employees_importer_factory(base_importer_cls, backend: str):
                 "CREATE FULLTEXT INDEX person_record_fullName IF NOT EXISTS FOR (node:PersonRecord) ON EACH [node.fullName]"
             ]
             for query in queries:
-                with self._driver.session(database=self.database) as session:
+                with self._driver.session(database=self._database) as session:
                     session.run(query)
 
         def import_people_records(self, employees_file):

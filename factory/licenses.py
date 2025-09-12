@@ -34,7 +34,7 @@ def chi_licenses_importer_factory(base_importer_cls, backend: str):
                 "CREATE INDEX organization_group_cluster_id IF NOT EXISTS FOR (node:OrganizationGroup) ON (node.clusterId)"
             ]
             for query in queries:
-                with self._driver.session(database=self.database) as session:
+                with self._driver.session(database=self._database) as session:
                     session.run(query)
 
         def import_license_records(self, licenses_file):

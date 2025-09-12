@@ -14,7 +14,7 @@ def chi_orgs_similarity_factory(base_importer_cls, backend: str):
                   ($nodes IS NULL OR elementId(n) in $nodes)
             RETURN n.id as id
             """
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 result = session.run(query, {"nodes": nodes})
                 for record in iter(result):
                     yield dict(record)
@@ -27,19 +27,19 @@ def chi_orgs_similarity_factory(base_importer_cls, backend: str):
                   ($nodes IS NULL OR elementId(n) in $nodes)
             RETURN COUNT(*) as rows
             """
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 return session.run(query, {"nodes": nodes}).single()["rows"]
 
         def get_cluster_rows(self):
             query = "MATCH (n:OrganizationGroup) RETURN DISTINCT n.clusterId as id"
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 result = session.run(query)
                 for record in iter(result):
                     yield dict(record)
 
         def count_cluster_rows(self):
             query = "MATCH (n:OrganizationGroup) RETURN COUNT(DISTINCT n.clusterId) as rows"
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 return session.run(query).single()["rows"]
 
         def create_org_similarity_by_address(self, nodes=None):
@@ -82,7 +82,7 @@ def chi_orgs_similarity_factory(base_importer_cls, backend: str):
             YIELD graphName, nodeCount, relationshipCount
             RETURN graphName, nodeCount, relationshipCount
             """
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 session.run(query, {"node_label": node_label})
 
         def run_wcc(self):
@@ -90,12 +90,12 @@ def chi_orgs_similarity_factory(base_importer_cls, backend: str):
             CALL gds.wcc.write('organizationResolved', { writeProperty: 'componentId' })
             YIELD nodePropertiesWritten, componentCount;
             """
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 session.run(query)
 
         def delete_projection(self):
             query = "CALL gds.graph.drop('organizationResolved')"
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 session.run(query)
 
         def create_record_clusters(self):
@@ -106,7 +106,7 @@ def chi_orgs_similarity_factory(base_importer_cls, backend: str):
                 {batchSize:10000})
             YIELD batches, total RETURN batches, total
             """
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 session.run(query)
 
         def create_connections_to_clusters(self):

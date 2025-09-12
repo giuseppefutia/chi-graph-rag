@@ -36,7 +36,7 @@ def chi_contracts_importer_factory(base_importer_cls, backend: str):
                 "CREATE FULLTEXT INDEX organization_name IF NOT EXISTS FOR (node:Organization) ON EACH [node.name]"
             ]
             for query in queries:
-                with self._driver.session(database=self.database) as session:
+                with self._driver.session(database=self._database) as session:
                     session.run(query)
 
         def import_contract_records(self, contracts_file):

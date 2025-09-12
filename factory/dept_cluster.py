@@ -8,14 +8,14 @@ def manual_match_factory(base_importer_cls, backend: str):
         
         def get_cluster_rows(self):
             query = "MATCH (n:DepartmentGroup) RETURN DISTINCT n.clusterId as id"
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 result = session.run(query)
                 for record in iter(result):
                     yield dict(record)
 
         def count_cluster_rows(self):
             query = "MATCH (n:DepartmentGroup) RETURN COUNT(DISTINCT n.clusterId) as rows"
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 return session.run(query).single()["rows"]
 
         def expand_department_pairs(self):
@@ -85,7 +85,7 @@ def manual_match_factory(base_importer_cls, backend: str):
             YIELD graphName, nodeCount, relationshipCount
             RETURN graphName, nodeCount, relationshipCount
             """
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 session.run(query, {"node_label": node_label})
 
         def run_wcc(self):
@@ -93,12 +93,12 @@ def manual_match_factory(base_importer_cls, backend: str):
             CALL gds.wcc.write('departmentResolved', { writeProperty: 'componentId' })
             YIELD nodePropertiesWritten, componentCount;
             """
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 session.run(query)
 
         def delete_projection(self):
             query = "CALL gds.graph.drop('departmentResolved')"
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 session.run(query)
 
         def create_record_clusters(self):
@@ -109,7 +109,7 @@ def manual_match_factory(base_importer_cls, backend: str):
                 {batchSize:10000})
             YIELD batches, total RETURN batches, total
             """
-            with self._driver.session(database=self.database) as session:
+            with self._driver.session(database=self._database) as session:
                 session.run(query)
 
         def create_connections_to_clusters(self):
