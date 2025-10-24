@@ -55,9 +55,16 @@ To incorporate new information into Neo4j, run the following scripts in sequence
 python -m factory.owners --backend neo4j --file owners.csv
 python -m factory.employees --backend neo4j --file employees.csv
 python -m factory.people_cluster --backend neo4j # community detection of person records
+python -m factory.contracts --backend neo4j --file contracts.csv
 python -m factory.licenses --backend neo4j --file licenses.csv
 python -m factory.orgs_cluster --backend neo4j # community detection of organizations
 python -m factory.dept_cluster --backend neo4j # community detection of departments
+```
+
+To run the entire pipeline, you can use the following script:
+
+```bash
+./scripts/run_factory_pipeline.sh
 ```
 
 The graph data model that defines the relational structure of the data is the following:
