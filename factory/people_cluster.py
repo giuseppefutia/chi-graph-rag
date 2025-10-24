@@ -66,14 +66,14 @@ def chi_people_similarity_factory(base_importer_cls, backend: str):
             size = self.count_record_rows(nodes)
             self.batch_store(query, self.get_record_rows(nodes), size=size)
 
-        def project_wcc_graph(self):
+        def project_wcc_graph(self, node_label ="PersonRecord"):
             query = """
-            CALL gds.graph.project('personWcc', ['PersonRecord'], ['IS_SIMILAR_TO'])
+            CALL gds.graph.project('personWcc', [$node_label], ['IS_SIMILAR_TO'])
             YIELD graphName, nodeCount, relationshipCount
             RETURN graphName, nodeCount, relationshipCount
             """
             with self._driver.session(database=self._database)  as session:
-                session.run(query)
+                session.run(query, {"node_label": node_label})
 
         def run_wcc(self):
             query = """
@@ -108,6 +108,8 @@ def chi_people_similarity_factory(base_importer_cls, backend: str):
             SET c.fullNames = coalesce(c.fullNames, []) + p.fullName,
                 c.employerIds = coalesce(c.employerIds, []) + p.employerId,
                 c.titles = coalesce(c.titles, []) + p.title
+            WITH c, reduce(shortest = head(c.fullNames), name IN c.fullNames | CASE WHEN size(name) < size(shortest) THEN name ELSE shortest END) AS shortestName
+            SET c.name = shortestName
             """
             size = self.count_cluster_rows()
             self.batch_store(query, self.get_cluster_rows(), size=size)

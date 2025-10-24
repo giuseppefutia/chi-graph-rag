@@ -64,6 +64,15 @@ The graph data model that defines the relational structure of the data is the fo
 
 ![Graph Model](image/graph_model.png)
 
+## Batch Import
+
+Here you find the scripts to load data in batch to simulate the ingestion of new records
+
+```
+python -m factory.batch_owners --backend neo4j --file batch_owners.csv
+```
+
+
 # Analysis
 
 `analysis/01_contracts.ipynb` reports details about contracts data.
