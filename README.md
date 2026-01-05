@@ -25,6 +25,7 @@ To check the metadata, you can run:
 
 ```bash
 python downloader.py rsxa-ify5 --metadata
+python downloader.py xzkq-xp2w --metadata
 ```
 
 You can download the corresponding CSV file with the following command:
