@@ -108,8 +108,6 @@ def chi_people_similarity_factory(base_importer_cls, backend: str):
             SET c.fullNames = coalesce(c.fullNames, []) + p.fullName,
                 c.employerIds = coalesce(c.employerIds, []) + p.employerId,
                 c.titles = coalesce(c.titles, []) + p.title
-            WITH c, reduce(shortest = head(c.fullNames), name IN c.fullNames | CASE WHEN size(name) < size(shortest) THEN name ELSE shortest END) AS shortestName
-            SET c.name = shortestName
             """
             size = self.count_cluster_rows()
             self.batch_store(query, self.get_cluster_rows(), size=size)
