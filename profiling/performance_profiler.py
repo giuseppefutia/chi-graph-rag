@@ -3,13 +3,6 @@ Core Performance Profiler
 
 Tracks execution time, CPU usage, and memory consumption for
 knowledge graph construction pipelines.
-
-Updates in this version:
-- REAL CPU sampling during each step (not just start/end snapshots)
-- REAL peak memory during each step (sampled peak)
-- CPU measurement is primed to avoid the common "0.0 first reading" issue
-- Report includes "Unprofiled time" (total_duration - sum(step durations))
-- JSON optionally includes profiled/unprofiled durations
 """
 
 import time
