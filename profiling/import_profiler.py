@@ -7,7 +7,7 @@ from numbers import Number
 from typing import Any, Dict, Optional
 
 import wandb
-from .performance_profiler import ImporterProfiler
+from .performance_profiler import ImporterProfiler, StepMetrics
 
 
 class ProfiledChicagoImporter:
@@ -20,12 +20,34 @@ class ProfiledChicagoImporter:
 
         # Entity-specific tracking
         self.entity_metrics = {
+            # Record metrics
             "person_records_created": 0,
+            "person_records_processed": 0,
+            "duplicate_records_found": 0,
+            
+            # Similarity metrics
+            "similarity_relationships": 0,
+            
+            # WCC metrics
+            "wcc_node_count": 0,
+            "wcc_relationship_count": 0,
+            "wcc_component_count": 0,
+            
+            # Cluster metrics
+            "clusters_created": 0,
             "person_entities_created": 0,
             "resolution_matches": 0,
-            "duplicate_records_found": 0,
-            "similarity_relationships": 0,
-            "clusters_created": 0,
+            "singleton_clusters": 0,
+            "min_cluster_size": 0,
+            "max_cluster_size": 0,
+            "avg_cluster_size": 0.0,
+            "median_cluster_size": 0.0,
+            
+            # Louvain metrics
+            "louvain_node_count": 0,
+            "louvain_relationship_count": 0,
+            "louvain_communities": 0,
+            "louvain_modularity": 0.0,
         }
 
         if enable_wandb:
@@ -67,7 +89,7 @@ class ProfiledChicagoImporter:
         logging.info(f"Loaded {record_count} records from {source}: {file_path}")
 
     # ---------------------------------------------------------------------
-    # Entity tracking
+    # Record tracking
     # ---------------------------------------------------------------------
 
     def _track_person_records(self, source: str, created: int, duplicates: int = 0):
@@ -82,47 +104,187 @@ class ProfiledChicagoImporter:
                     f"person_records/{source}/duplicate_rate": (
                         duplicates / created if created > 0 else 0
                     ),
-                    "person_records/total": self.entity_metrics[
-                        "person_records_created"
-                    ],
+                    "person_records/total": self.entity_metrics["person_records_created"],
                 }
             )
 
-    def _track_similarity_creation(self, relationships_created: int):
-        self.entity_metrics["similarity_relationships"] = relationships_created
+    def _track_records_processed(self, count: int):
+        self.entity_metrics["person_records_processed"] = count
 
         if self.enable_wandb:
             wandb.log(
                 {
-                    "similarity/relationships_created": relationships_created,
+                    "similarity/records_processed": count,
                     "similarity/timestamp": time.time(),
                 }
             )
+        logging.info(f"Processing {count} person records for similarity")
 
-    def _track_clustering(self, clusters_created: int, records_clustered: int):
-        self.entity_metrics["clusters_created"] = clusters_created
-        self.entity_metrics["person_entities_created"] = clusters_created
-        self.entity_metrics["resolution_matches"] = records_clustered
+    # ---------------------------------------------------------------------
+    # Similarity tracking
+    # ---------------------------------------------------------------------
+
+    def _track_similarity_relationships(self, count: int):
+        self.entity_metrics["similarity_relationships"] = count
+
+        if self.enable_wandb:
+            wandb.log(
+                {
+                    "similarity/relationships_created": count,
+                    "similarity/relationships_per_record": (
+                        count / self.entity_metrics["person_records_processed"]
+                        if self.entity_metrics["person_records_processed"] > 0 else 0
+                    ),
+                    "similarity/timestamp": time.time(),
+                }
+            )
+        logging.info(f"Created {count} similarity relationships")
+
+    def _count_similarity_relationships(self) -> int:
+        query = """
+        MATCH ()-[r:IS_SIMILAR_TO]->()
+        RETURN count(r) as count
+        """
+        with self._driver.session(database=self._database) as session:
+            result = session.run(query).single()
+            return result["count"] if result else 0
+
+    # ---------------------------------------------------------------------
+    # WCC tracking
+    # ---------------------------------------------------------------------
+
+    def _track_wcc_projection(self, node_count: int, relationship_count: int):
+        self.entity_metrics["wcc_node_count"] = node_count
+        self.entity_metrics["wcc_relationship_count"] = relationship_count
+
+        if self.enable_wandb:
+            wandb.log(
+                {
+                    "wcc_projection/node_count": node_count,
+                    "wcc_projection/relationship_count": relationship_count,
+                    "wcc_projection/avg_degree": (
+                        relationship_count / node_count if node_count > 0 else 0
+                    ),
+                    "wcc_projection/timestamp": time.time(),
+                }
+            )
+        logging.info(f"WCC projection: {node_count} nodes, {relationship_count} relationships")
+
+    def _track_wcc_results(self, component_count: int, nodes_written: int):
+        self.entity_metrics["wcc_component_count"] = component_count
+        self.entity_metrics["clusters_created"] = component_count
+        self.entity_metrics["person_entities_created"] = component_count
+        self.entity_metrics["resolution_matches"] = nodes_written
 
         resolution_rate = (
-            records_clustered / self.entity_metrics["person_records_created"]
-            if self.entity_metrics["person_records_created"] > 0
-            else 0
+            nodes_written / self.entity_metrics["person_records_processed"]
+            if self.entity_metrics["person_records_processed"] > 0 else 0
         )
 
         if self.enable_wandb:
             wandb.log(
                 {
-                    "clustering/clusters_created": clusters_created,
-                    "clustering/records_clustered": records_clustered,
-                    "clustering/resolution_rate": resolution_rate,
-                    "clustering/avg_records_per_cluster": (
-                        records_clustered / clusters_created
-                        if clusters_created > 0
-                        else 0
+                    "wcc/component_count": component_count,
+                    "wcc/nodes_written": nodes_written,
+                    "wcc/resolution_rate": resolution_rate,
+                    "wcc/avg_nodes_per_component": (
+                        nodes_written / component_count if component_count > 0 else 0
                     ),
+                    "wcc/timestamp": time.time(),
                 }
             )
+        logging.info(f"WCC results: {component_count} components, {nodes_written} nodes written")
+
+    # ---------------------------------------------------------------------
+    # Cluster distribution tracking
+    # ---------------------------------------------------------------------
+
+    def _track_cluster_distribution(self) -> Dict[str, Any]:
+        query = """
+        MATCH (pr:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person)
+        WITH p, count(pr) as size
+        RETURN 
+            min(size) as min_cluster_size,
+            max(size) as max_cluster_size,
+            avg(size) as avg_cluster_size,
+            percentileCont(size, 0.5) as median_cluster_size,
+            count(p) as total_clusters,
+            sum(CASE WHEN size = 1 THEN 1 ELSE 0 END) as singleton_clusters
+        """
+        with self._driver.session(database=self._database) as session:
+            result = session.run(query).single()
+            
+            if result:
+                self.entity_metrics["min_cluster_size"] = self._num(result['min_cluster_size'])
+                self.entity_metrics["max_cluster_size"] = self._num(result['max_cluster_size'])
+                self.entity_metrics["avg_cluster_size"] = self._num(result['avg_cluster_size'])
+                self.entity_metrics["median_cluster_size"] = self._num(result['median_cluster_size'])
+                self.entity_metrics["singleton_clusters"] = int(self._num(result['singleton_clusters']))
+
+                total_clusters = self._num(result['total_clusters'])
+                singleton_rate = (
+                    self.entity_metrics["singleton_clusters"] / total_clusters
+                    if total_clusters > 0 else 0
+                )
+
+                if self.enable_wandb:
+                    wandb.log(
+                        {
+                            "cluster_distribution/min_size": self.entity_metrics["min_cluster_size"],
+                            "cluster_distribution/max_size": self.entity_metrics["max_cluster_size"],
+                            "cluster_distribution/avg_size": self.entity_metrics["avg_cluster_size"],
+                            "cluster_distribution/median_size": self.entity_metrics["median_cluster_size"],
+                            "cluster_distribution/singleton_clusters": self.entity_metrics["singleton_clusters"],
+                            "cluster_distribution/singleton_rate": singleton_rate,
+                            "cluster_distribution/total_clusters": total_clusters,
+                            "cluster_distribution/timestamp": time.time(),
+                        }
+                    )
+                logging.info(
+                    f"Cluster distribution: min={self.entity_metrics['min_cluster_size']}, "
+                    f"max={self.entity_metrics['max_cluster_size']}, "
+                    f"avg={self.entity_metrics['avg_cluster_size']:.2f}, "
+                    f"singletons={self.entity_metrics['singleton_clusters']}"
+                )
+                return dict(result)
+            
+            return {}
+
+    # ---------------------------------------------------------------------
+    # Louvain tracking
+    # ---------------------------------------------------------------------
+
+    def _track_louvain_projection(self, node_count: int, relationship_count: int):
+        self.entity_metrics["louvain_node_count"] = node_count
+        self.entity_metrics["louvain_relationship_count"] = relationship_count
+
+        if self.enable_wandb:
+            wandb.log(
+                {
+                    "louvain_projection/node_count": node_count,
+                    "louvain_projection/relationship_count": relationship_count,
+                    "louvain_projection/timestamp": time.time(),
+                }
+            )
+        logging.info(f"Louvain projection: {node_count} nodes, {relationship_count} relationships")
+
+    def _track_louvain_results(self, community_count: int, modularity: float):
+        self.entity_metrics["louvain_communities"] = community_count
+        self.entity_metrics["louvain_modularity"] = modularity
+
+        if self.enable_wandb:
+            wandb.log(
+                {
+                    "louvain/community_count": community_count,
+                    "louvain/modularity": modularity,
+                    "louvain/avg_nodes_per_community": (
+                        self.entity_metrics["louvain_node_count"] / community_count
+                        if community_count > 0 else 0
+                    ),
+                    "louvain/timestamp": time.time(),
+                }
+            )
+        logging.info(f"Louvain results: {community_count} communities, modularity={modularity:.4f}")
 
     # ---------------------------------------------------------------------
     # Utilities
@@ -212,19 +374,14 @@ class ProfiledChicagoImporter:
                 wandb.log(
                     {
                         "graph_quality/total_entities": quality["total_entities"],
-                        "graph_quality/avg_records_per_entity": quality[
-                            "avg_records_per_entity"
-                        ],
-                        "graph_quality/orphaned_records": quality[
-                            "orphaned_records"
-                        ],
+                        "graph_quality/avg_records_per_entity": quality["avg_records_per_entity"],
+                        "graph_quality/orphaned_records": quality["orphaned_records"],
                         "graph_quality/resolution_completeness": (
-                            1.0
-                            - (
+                            1.0 - (
                                 quality["orphaned_records"]
-                                / self.entity_metrics["person_records_created"]
+                                / self.entity_metrics["person_records_processed"]
                             )
-                            if self.entity_metrics["person_records_created"] > 0
+                            if self.entity_metrics["person_records_processed"] > 0
                             else 0
                         ),
                     }
@@ -284,21 +441,10 @@ class ProfiledChicagoImporter:
                     "total_duration_sec": report.total_duration,
                     "peak_memory_mb": report.total_memory_peak,
                     "total_steps": len(report.steps),
-                    "failed_steps": sum(
-                        1 for s in report.steps if not s.success
-                    ),
+                    "failed_steps": sum(1 for s in report.steps if not s.success),
 
                     # Entity metrics
-                    "person_records_created": self.entity_metrics[
-                        "person_records_created"
-                    ],
-                    "person_entities_created": self.entity_metrics[
-                        "person_entities_created"
-                    ],
-                    "similarity_relationships": self.entity_metrics[
-                        "similarity_relationships"
-                    ],
-                    "clusters_created": self.entity_metrics["clusters_created"],
+                    **{f"entity_{k}": v for k, v in self.entity_metrics.items()},
 
                     # Quality metrics
                     **{f"quality_{k}": v for k, v in quality.items()},
@@ -321,13 +467,13 @@ class ProfiledChicagoImporter:
             print("\n" + "=" * 80)
             print("ENTITY QUALITY METRICS")
             print("=" * 80)
-            print(
-                f"PersonRecords created: {self.entity_metrics['person_records_created']}"
-            )
+            print(f"Records processed: {self.entity_metrics['person_records_processed']}")
+            print(f"Similarity relationships: {self.entity_metrics['similarity_relationships']}")
+            print(f"WCC components: {self.entity_metrics['wcc_component_count']}")
             print(f"Person entities: {quality.get('total_entities', 0)}")
-            print(
-                f"Avg records per entity: "
-                f"{self._num(quality.get('avg_records_per_entity')):.2f}"
-            )
+            print(f"Avg records per entity: {self._num(quality.get('avg_records_per_entity')):.2f}")
             print(f"Orphaned records: {quality.get('orphaned_records', 0)}")
+            print(f"Singleton clusters: {self.entity_metrics['singleton_clusters']}")
+            print(f"Louvain communities: {self.entity_metrics['louvain_communities']}")
+            print(f"Louvain modularity: {self.entity_metrics['louvain_modularity']:.4f}")
             print("=" * 80 + "\n")
