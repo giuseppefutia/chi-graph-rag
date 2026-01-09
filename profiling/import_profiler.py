@@ -1,11 +1,13 @@
 from datetime import datetime
+import json
 import logging
+import os
 import time
 from numbers import Number
 from typing import Any, Dict, Optional
 
 import wandb
-from .performance_profiler import ImporterProfiler, StepMetrics
+from .performance_profiler import ImporterProfiler
 
 
 class ProfiledChicagoImporter:
@@ -14,6 +16,7 @@ class ProfiledChicagoImporter:
         """Initialize profiler - call this in your __init__"""
         self.profiler = ImporterProfiler(script_name)
         self.enable_wandb = enable_wandb
+        self.script_name = script_name
 
         # Entity-specific tracking
         self.entity_metrics = {
@@ -242,6 +245,38 @@ class ProfiledChicagoImporter:
             logging.warning(f"Could not analyze graph quality: {e}")
             quality = {}
 
+        # Generate timestamp for report filename
+        timestamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+        
+        # Ensure reports directory exists
+        os.makedirs("./reports", exist_ok=True)
+        
+        report_path = f"./reports/report_{self.script_name}_{timestamp}.json"
+
+        # Build consolidated report with all metrics
+        consolidated_report = {
+            "metadata": {
+                "script_name": self.script_name,
+                "timestamp": timestamp,
+                "wandb_run_id": wandb.run.id if self.enable_wandb else None,
+            },
+            "performance": {
+                "total_duration_sec": report.total_duration,
+                "peak_memory_mb": report.total_memory_peak,
+                "total_steps": len(report.steps),
+                "failed_steps": sum(1 for s in report.steps if not s.success),
+                "steps": [s.to_dict() for s in report.steps],
+            },
+            "entity_metrics": self.entity_metrics,
+            "quality_metrics": quality,
+        }
+
+        # Save consolidated report locally
+        with open(report_path, 'w') as f:
+            json.dump(consolidated_report, f, indent=2, default=str)
+        
+        logging.info(f"Report saved to {report_path}")
+
         if self.enable_wandb:
             wandb.summary.update(
                 {
@@ -276,8 +311,6 @@ class ProfiledChicagoImporter:
                 description="Performance and quality profiling report",
             )
 
-            report_path = f"./reports/report_{wandb.run.id}.json"
-            self.profiler.save_report(report_path)
             artifact.add_file(report_path)
             wandb.log_artifact(artifact)
             wandb.finish()
