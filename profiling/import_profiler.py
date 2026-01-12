@@ -7,14 +7,25 @@ from numbers import Number
 from typing import Any, Dict, Optional
 
 import wandb
-from .performance_profiler import ImporterProfiler, StepMetrics
+from .performance_profiler import ImporterProfiler
+from .neo4j_profiler import Neo4jProfiler
 
 
 class ProfiledChicagoImporter:
 
     def _init_profiler(self, script_name: str, enable_wandb: bool = True):
-        """Initialize profiler - call this in your __init__"""
+        """Initialize profilers - call this in your __init__"""
+        # Performance profiler (CPU, memory, step timing)
         self.profiler = ImporterProfiler(script_name)
+        
+        # Neo4j profiler (heap usage)
+        self.neo4j_profiler = Neo4jProfiler(
+            driver=self._driver,
+            database=self._database,
+            sampling_interval=1.0
+        )
+        self.neo4j_profiler.start_sampling()
+        
         self.enable_wandb = enable_wandb
         self.script_name = script_name
 
@@ -69,9 +80,11 @@ class ProfiledChicagoImporter:
 
     def _track_step_start(self, step_name: str):
         self.profiler.start_step(step_name)
+        self.neo4j_profiler.start_step(step_name)
 
     def _track_step_end(self, success: bool = True, error: Optional[str] = None):
         self.profiler.end_step(success=success, error=error)
+        self.neo4j_profiler.end_step()
 
     # ---------------------------------------------------------------------
     # Data ingestion tracking
@@ -394,7 +407,12 @@ class ProfiledChicagoImporter:
     # ---------------------------------------------------------------------
 
     def _finalize_profiling(self):
-        report = self.profiler.get_report()
+        # Stop Neo4j sampling
+        self.neo4j_profiler.stop_sampling()
+
+        # Get reports from both profilers
+        perf_report = self.profiler.get_report()
+        neo4j_report = self.neo4j_profiler.get_report()
 
         try:
             quality = self._analyze_graph_quality()
@@ -418,12 +436,13 @@ class ProfiledChicagoImporter:
                 "wandb_run_id": wandb.run.id if self.enable_wandb else None,
             },
             "performance": {
-                "total_duration_sec": report.total_duration,
-                "peak_memory_mb": report.total_memory_peak,
-                "total_steps": len(report.steps),
-                "failed_steps": sum(1 for s in report.steps if not s.success),
-                "steps": [s.to_dict() for s in report.steps],
+                "total_duration_sec": perf_report.total_duration,
+                "peak_memory_mb": perf_report.total_memory_peak,
+                "total_steps": len(perf_report.steps),
+                "failed_steps": sum(1 for s in perf_report.steps if not s.success),
+                "steps": [s.to_dict() for s in perf_report.steps],
             },
+            "neo4j": neo4j_report.to_dict(),
             "entity_metrics": self.entity_metrics,
             "quality_metrics": quality,
         }
@@ -435,13 +454,30 @@ class ProfiledChicagoImporter:
         logging.info(f"Report saved to {report_path}")
 
         if self.enable_wandb:
+            # Log Neo4j metrics to wandb
+            neo4j_summary = neo4j_report.to_dict()["summary"]
+            wandb.log(
+                {
+                    "neo4j/heap_max_mb": neo4j_summary["heap_max_mb"],
+                    "neo4j/heap_used_initial_mb": neo4j_summary["heap_used_initial_mb"],
+                    "neo4j/heap_used_final_mb": neo4j_summary["heap_used_final_mb"],
+                    "neo4j/heap_used_peak_mb": neo4j_summary["heap_used_peak_mb"],
+                    "neo4j/heap_used_delta_mb": neo4j_summary["heap_used_delta_mb"],
+                }
+            )
+
             wandb.summary.update(
                 {
                     # Performance
-                    "total_duration_sec": report.total_duration,
-                    "peak_memory_mb": report.total_memory_peak,
-                    "total_steps": len(report.steps),
-                    "failed_steps": sum(1 for s in report.steps if not s.success),
+                    "total_duration_sec": perf_report.total_duration,
+                    "peak_memory_mb": perf_report.total_memory_peak,
+                    "total_steps": len(perf_report.steps),
+                    "failed_steps": sum(1 for s in perf_report.steps if not s.success),
+
+                    # Neo4j
+                    "neo4j_heap_max_mb": neo4j_summary["heap_max_mb"],
+                    "neo4j_heap_used_peak_mb": neo4j_summary["heap_used_peak_mb"],
+                    "neo4j_heap_used_delta_mb": neo4j_summary["heap_used_delta_mb"],
 
                     # Entity metrics
                     **{f"entity_{k}": v for k, v in self.entity_metrics.items()},
@@ -454,14 +490,16 @@ class ProfiledChicagoImporter:
             artifact = wandb.Artifact(
                 name=f"profiling-report-{wandb.run.id}",
                 type="report",
-                description="Performance and quality profiling report",
+                description="Performance, Neo4j, and quality profiling report",
             )
 
             artifact.add_file(report_path)
             wandb.log_artifact(artifact)
             wandb.finish()
 
-        report.print_summary()
+        # Print summaries
+        perf_report.print_summary()
+        neo4j_report.print_summary()
 
         if quality:
             print("\n" + "=" * 80)
