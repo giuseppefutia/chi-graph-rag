@@ -91,6 +91,9 @@ class ExperimentConfig:
     # Update strategy
     update_strategy: str = "incremental"  # "incremental", "full_rebuild", "both"
     
+    # Clustering algorithm
+    clustering_algorithm: str = "louvain"  # "louvain", "wcc", "both"
+    
     # Policy thresholds (for threshold_based)
     min_record_delta: int = 50
     max_staleness_hours: float = 24
@@ -113,6 +116,7 @@ class ExperimentReport:
     
     config: ExperimentConfig
     strategy: str = ""
+    clustering_algorithm: str = ""
     start_time: str = ""
     end_time: str = ""
     
@@ -191,7 +195,11 @@ class ExperimentRunner:
             config: Experiment configuration
         """
         self.config = config
-        self.report = ExperimentReport(config=config, strategy=config.update_strategy)
+        self.report = ExperimentReport(
+            config=config, 
+            strategy=config.update_strategy,
+            clustering_algorithm=config.clustering_algorithm
+        )
         
         # Neo4j connection
         self.driver = None
@@ -204,6 +212,7 @@ class ExperimentRunner:
         self.records_by_day: Dict[int, List[Dict]] = defaultdict(list)
         
         logging.info(f"ExperimentRunner initialized: {config.experiment_name}")
+        logging.info(f"  Strategy: {config.update_strategy}, Clustering: {config.clustering_algorithm}")
     
     def setup(self):
         """Setup Neo4j connection, importer, and evaluator."""
@@ -223,9 +232,17 @@ class ExperimentRunner:
             result = session.run("RETURN 1 as n").single()
             logging.info(f"Connected to Neo4j database: {self.config.neo4j_database}")
         
+        # Determine clustering algorithm
+        use_louvain = self.config.clustering_algorithm.lower() == "louvain"
+        
         # Create importer
-        self.importer = create_standalone_importer(database=self.config.neo4j_database)
+        self.importer = create_standalone_importer(
+            database=self.config.neo4j_database,
+            use_louvain=use_louvain
+        )
         self.importer._driver = self.driver  # Share driver connection
+        
+        logging.info(f"Using clustering algorithm: {self.config.clustering_algorithm}")
         
         # Create evaluator
         self.evaluator = EntityResolutionEvaluator(self.config.ground_truth_path)
@@ -670,6 +687,102 @@ def print_comparison(incr_report: ExperimentReport, rebuild_report: ExperimentRe
 # CLI INTERFACE
 # =============================================================================
 
+def run_both_clustering_algorithms(config: ExperimentConfig):
+    """
+    Run experiment with both WCC and Louvain clustering algorithms and compare.
+    
+    Args:
+        config: Base experiment configuration (clustering_algorithm will be overridden)
+        
+    Returns:
+        Tuple of (wcc_report, louvain_report)
+    """
+    from copy import deepcopy
+    
+    # Run with WCC
+    print("\n" + "=" * 70)
+    print("RUNNING WITH WCC CLUSTERING")
+    print("=" * 70)
+    
+    config_wcc = deepcopy(config)
+    config_wcc.clustering_algorithm = "wcc"
+    config_wcc.experiment_name = f"{config.experiment_name}_wcc"
+    
+    runner_wcc = ExperimentRunner(config_wcc)
+    report_wcc = runner_wcc.run()
+    runner_wcc.save_report(report_wcc)
+    
+    # Run with Louvain
+    print("\n" + "=" * 70)
+    print("RUNNING WITH LOUVAIN CLUSTERING")
+    print("=" * 70)
+    
+    config_louvain = deepcopy(config)
+    config_louvain.clustering_algorithm = "louvain"
+    config_louvain.experiment_name = f"{config.experiment_name}_louvain"
+    
+    runner_louvain = ExperimentRunner(config_louvain)
+    report_louvain = runner_louvain.run()
+    runner_louvain.save_report(report_louvain)
+    
+    return report_wcc, report_louvain
+
+
+def print_clustering_comparison(wcc_report: ExperimentReport, louvain_report: ExperimentReport):
+    """Print comparison of WCC vs Louvain clustering algorithms."""
+    print("\n" + "=" * 70)
+    print("CLUSTERING ALGORITHM COMPARISON")
+    print("=" * 70)
+    print(f"Strategy: {wcc_report.strategy}")
+    
+    print(f"\n{'Metric':<30} {'WCC':<20} {'Louvain':<20}")
+    print("-" * 70)
+    print(f"{'Total Duration (sec)':<30} {wcc_report.total_duration_sec:<20.2f} {louvain_report.total_duration_sec:<20.2f}")
+    print(f"{'Total Records Processed':<30} {wcc_report.total_records_processed:<20} {louvain_report.total_records_processed:<20}")
+    print(f"{'Days Processed':<30} {wcc_report.days_processed:<20} {louvain_report.days_processed:<20}")
+    print(f"{'Final Precision':<30} {wcc_report.final_precision:<20.4f} {louvain_report.final_precision:<20.4f}")
+    print(f"{'Final Recall':<30} {wcc_report.final_recall:<20.4f} {louvain_report.final_recall:<20.4f}")
+    print(f"{'Final F1':<30} {wcc_report.final_f1:<20.4f} {louvain_report.final_f1:<20.4f}")
+    print(f"{'Avg Time/Day (sec)':<30} {wcc_report.avg_time_per_day:<20.2f} {louvain_report.avg_time_per_day:<20.2f}")
+    
+    # F1 difference
+    f1_diff = louvain_report.final_f1 - wcc_report.final_f1
+    print(f"\n{'Louvain F1 Improvement':<30} {f1_diff:+.4f}")
+    
+    # Time difference
+    if wcc_report.total_duration_sec > 0:
+        time_ratio = louvain_report.total_duration_sec / wcc_report.total_duration_sec
+        print(f"{'Louvain Time Ratio':<30} {time_ratio:.2f}x")
+    
+    print("\n" + "-" * 70)
+    print("F1 Score Over Time (sampled):")
+    print(f"{'Day':<10} {'WCC':<20} {'Louvain':<20} {'Difference':<15}")
+    print("-" * 70)
+    
+    # Sample days to show
+    sample_days = [0, 5, 10, 15, 20, 25, 30]
+    for day in sample_days:
+        if day < len(wcc_report.daily_results) and day < len(louvain_report.daily_results):
+            wcc_f1 = wcc_report.daily_results[day].resolution_f1
+            louvain_f1 = louvain_report.daily_results[day].resolution_f1
+            diff = louvain_f1 - wcc_f1
+            print(f"{day:<10} {wcc_f1:<20.4f} {louvain_f1:<20.4f} {diff:+.4f}")
+    
+    print("=" * 70)
+    
+    # Summary recommendation
+    print("\n📊 RECOMMENDATION:")
+    if louvain_report.final_f1 > wcc_report.final_f1 * 1.1:
+        print("  Louvain significantly outperforms WCC (+10%+ F1). Use Louvain.")
+    elif wcc_report.final_f1 > louvain_report.final_f1 * 1.1:
+        print("  WCC significantly outperforms Louvain (+10%+ F1). Use WCC.")
+    elif abs(f1_diff) < 0.02:
+        print("  Both algorithms perform similarly. Use WCC for simplicity/speed.")
+    else:
+        print(f"  Louvain is {'better' if f1_diff > 0 else 'worse'} by {abs(f1_diff):.4f} F1.")
+    print("")
+
+
 def main():
     import argparse
     
@@ -684,7 +797,10 @@ def main():
                         help='Output directory for results')
     parser.add_argument('--strategy', choices=['incremental', 'full_rebuild', 'both'],
                         default='incremental',
-                        help='Which strategy to run')
+                        help='Which update strategy to run')
+    parser.add_argument('--clustering', choices=['wcc', 'louvain', 'both'],
+                        default='louvain',
+                        help='Which clustering algorithm to use (wcc, louvain, or both to compare)')
     parser.add_argument('--num-days', type=int, default=30,
                         help='Number of days to simulate')
     parser.add_argument('--uri', default='bolt://localhost:7687',
@@ -711,18 +827,29 @@ def main():
         output_dir=args.output_dir,
         num_days=args.num_days,
         update_strategy=args.strategy,
+        clustering_algorithm=args.clustering,
         neo4j_uri=args.uri,
         neo4j_user=args.user,
         neo4j_password=args.password,
         neo4j_database=args.database,
     )
     
-    if args.strategy == 'both':
-        # Run both and compare
+    # Handle clustering comparison
+    if args.clustering == 'both':
+        if args.strategy == 'both':
+            print("Note: Running clustering comparison with 'incremental' strategy only.")
+            config.update_strategy = 'incremental'
+        
+        wcc_report, louvain_report = run_both_clustering_algorithms(config)
+        print_clustering_comparison(wcc_report, louvain_report)
+    
+    # Handle strategy comparison
+    elif args.strategy == 'both':
         incr_report, rebuild_report = run_both_strategies(config)
         print_comparison(incr_report, rebuild_report)
+    
+    # Single run
     else:
-        # Run single strategy
         runner = ExperimentRunner(config)
         report = runner.run()
         runner.save_report(report)
@@ -732,11 +859,13 @@ def main():
         print("EXPERIMENT COMPLETE")
         print("=" * 60)
         print(f"Strategy: {report.strategy}")
+        print(f"Clustering: {report.clustering_algorithm}")
         print(f"Total duration: {report.total_duration_sec:.2f} seconds")
         print(f"Records processed: {report.total_records_processed}")
         print(f"Days processed: {report.days_processed}, skipped: {report.days_skipped}")
+        print(f"Final Precision: {report.final_precision:.4f}")
+        print(f"Final Recall: {report.final_recall:.4f}")
         print(f"Final F1: {report.final_f1:.4f}")
-        print(f"Final Explainability: {report.final_explainability:.4f}")
         print(f"Avg time per day: {report.avg_time_per_day:.2f} seconds")
         print("=" * 60)
 

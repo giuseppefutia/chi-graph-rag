@@ -53,10 +53,11 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
         - batch_owners.py (incremental with NewRecord labels and affected tracking)
         """
         
-        def __init__(self, database: str = "synthetic"):
+        def __init__(self, database: str = "synthetic", use_louvain: bool = True):
             super().__init__()
             self.backend = backend
             self._database = database  # Use separate database for experiments
+            self.use_louvain = use_louvain  # Clustering algorithm: True=Louvain, False=WCC
             
             # Track import statistics
             self.import_stats = {
@@ -138,11 +139,9 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             sim_count = self._create_all_similarity()
             self.import_stats['similarity_relationships'] = sim_count
             
-            # Step 3: Run WCC clustering
-            logging.info("  Running WCC clustering...")
-            self._project_wcc_graph()
-            self._run_wcc()
-            self._delete_wcc_projection()
+            # Step 3: Run clustering (Louvain with edge weights)
+            logging.info("  Running clustering...")
+            self._run_clustering(node_label="PersonRecord", use_louvain=self.use_louvain)
             
             # Step 4: Create Person clusters
             logging.info("  Creating Person clusters...")
@@ -280,6 +279,111 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             """Delete GDS projection."""
             with self._driver.session(database=self._database) as session:
                 session.run("CALL gds.graph.drop('personWcc', false)")
+        
+        def _run_wcc_for_affected_records(self):
+            """Run WCC for affected records during incremental update."""
+            try:
+                self._project_wcc_graph(node_label="AffectedPersonRecord")
+                wcc_query = """
+                WITH apoc.date.currentTimestamp() as timestamp
+                CALL gds.wcc.stream('personWcc', {})
+                YIELD nodeId, componentId
+                WITH gds.util.asNode(nodeId) as n, componentId, timestamp
+                WITH n, apoc.text.join([toString(componentId), toString(timestamp)], '___') as component
+                SET n.componentId = component
+                """
+                with self._driver.session(database=self._database) as session:
+                    session.run(wcc_query)
+                self._delete_wcc_projection()
+                logging.info("    Used WCC clustering for affected records")
+            except Exception as e:
+                logging.warning(f"    WCC failed: {e}")
+        
+        # =====================================================================
+        # LOUVAIN CLUSTERING (Alternative to WCC - better for weighted graphs)
+        # =====================================================================
+        
+        def _project_louvain_graph(self, node_label: str = "PersonRecord"):
+            """
+            Project graph for Louvain algorithm WITH edge weights.
+            
+            This mirrors people_cluster.py project_louvain_graph().
+            """
+            # First, drop existing projection if it exists
+            try:
+                with self._driver.session(database=self._database) as session:
+                    session.run("CALL gds.graph.drop('personLouvain', false)")
+            except Exception:
+                pass
+            
+            # Use cypher projection to include edge weights
+            project_query = f"""
+            MATCH (source:{node_label})-[r:IS_SIMILAR_TO]->(target:{node_label})
+            WITH gds.graph.project(
+                'personLouvain',
+                source,
+                target,
+                {{ relationshipProperties: r {{ .score }} }},
+                {{ undirectedRelationshipTypes: ['*'] }}
+            ) AS g
+            RETURN g.graphName AS graphName, g.nodeCount AS nodeCount, g.relationshipCount AS relationshipCount
+            """
+            with self._driver.session(database=self._database) as session:
+                result = session.run(project_query).single()
+                if result:
+                    logging.info(f"  Louvain projection: {result['nodeCount']} nodes, "
+                                f"{result['relationshipCount']} relationships")
+        
+        def _run_louvain(self):
+            """
+            Run Louvain community detection with edge weights.
+            
+            This mirrors people_cluster.py run_louvain().
+            Uses relationship weights (similarity scores) for better clustering.
+            """
+            louvain_query = """
+            CALL gds.louvain.stream('personLouvain', {
+                relationshipWeightProperty: 'score'
+            })
+            YIELD nodeId, communityId
+            WITH gds.util.asNode(nodeId) as n, communityId
+            SET n.componentId = toString(communityId)
+            RETURN count(*) as nodesProcessed
+            """
+            with self._driver.session(database=self._database) as session:
+                result = session.run(louvain_query).single()
+                if result:
+                    logging.info(f"  Louvain assigned communities to {result['nodesProcessed']} nodes")
+        
+        def _delete_louvain_projection(self):
+            """Delete Louvain GDS projection."""
+            with self._driver.session(database=self._database) as session:
+                session.run("CALL gds.graph.drop('personLouvain', false)")
+        
+        def _run_clustering(self, node_label: str = "PersonRecord", use_louvain: bool = True):
+            """
+            Run clustering algorithm (Louvain or WCC).
+            
+            Args:
+                node_label: Label of nodes to cluster
+                use_louvain: If True, use Louvain (weighted). If False, use WCC.
+            """
+            if use_louvain:
+                logging.info("  Using Louvain clustering (weighted)...")
+                try:
+                    self._project_louvain_graph(node_label)
+                    self._run_louvain()
+                    self._delete_louvain_projection()
+                except Exception as e:
+                    logging.warning(f"  Louvain failed ({e}), falling back to WCC")
+                    self._project_wcc_graph(node_label)
+                    self._run_wcc()
+                    self._delete_wcc_projection()
+            else:
+                logging.info("  Using WCC clustering...")
+                self._project_wcc_graph(node_label)
+                self._run_wcc()
+                self._delete_wcc_projection()
         
         def _create_person_clusters(self) -> int:
             """Create Person nodes from WCC components."""
@@ -491,7 +595,7 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             if singleton_count > 0:
                 logging.info(f"    Assigned componentId to {singleton_count} singleton new records")
             
-            # Check if we have any affected records to cluster via WCC
+            # Check if we have any affected records to cluster
             check_query = """
             MATCH (n:AffectedPersonRecord)
             WHERE (n)-[:IS_SIMILAR_TO]-()
@@ -502,29 +606,61 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                 affected_with_edges = result['count'] if result else 0
             
             if affected_with_edges > 0:
-                # Project subgraph of affected records that have edges
-                try:
-                    self._project_wcc_graph(node_label="AffectedPersonRecord")
-                    
-                    # Run WCC with timestamp to ensure unique component IDs
-                    wcc_query = """
-                    WITH apoc.date.currentTimestamp() as timestamp
-                    CALL gds.wcc.stream('personWcc', {})
-                    YIELD nodeId, componentId
-                    WITH gds.util.asNode(nodeId) as n, componentId, timestamp
-                    WITH n, apoc.text.join([toString(componentId), toString(timestamp)], '___') as component
-                    SET n.componentId = component
-                    """
-                    
-                    with self._driver.session(database=self._database) as session:
-                        session.run(wcc_query)
-                    
-                    self._delete_wcc_projection()
-                    
-                except Exception as e:
-                    logging.warning(f"    WCC projection/execution failed: {e}")
+                if self.use_louvain:
+                    # Use Louvain clustering (weighted)
+                    try:
+                        # Drop existing projection
+                        try:
+                            with self._driver.session(database=self._database) as session:
+                                session.run("CALL gds.graph.drop('personLouvainIncr', false)")
+                        except Exception:
+                            pass
+                        
+                        # Project with edge weights for Louvain
+                        project_query = """
+                        MATCH (source:AffectedPersonRecord)-[r:IS_SIMILAR_TO]->(target:AffectedPersonRecord)
+                        WITH gds.graph.project(
+                            'personLouvainIncr',
+                            source,
+                            target,
+                            { relationshipProperties: r { .score } },
+                            { undirectedRelationshipTypes: ['*'] }
+                        ) AS g
+                        RETURN g.graphName AS graphName, g.nodeCount AS nodeCount
+                        """
+                        with self._driver.session(database=self._database) as session:
+                            session.run(project_query)
+                        
+                        # Run Louvain with timestamp to ensure unique component IDs
+                        louvain_query = """
+                        WITH apoc.date.currentTimestamp() as timestamp
+                        CALL gds.louvain.stream('personLouvainIncr', {
+                            relationshipWeightProperty: 'score'
+                        })
+                        YIELD nodeId, communityId
+                        WITH gds.util.asNode(nodeId) as n, communityId, timestamp
+                        WITH n, apoc.text.join([toString(communityId), toString(timestamp)], '___') as component
+                        SET n.componentId = component
+                        """
+                        
+                        with self._driver.session(database=self._database) as session:
+                            session.run(louvain_query)
+                        
+                        # Drop projection
+                        with self._driver.session(database=self._database) as session:
+                            session.run("CALL gds.graph.drop('personLouvainIncr', false)")
+                        
+                        logging.info("    Used Louvain clustering for affected records")
+                        
+                    except Exception as e:
+                        logging.warning(f"    Louvain failed ({e}), falling back to WCC")
+                        # Fallback to WCC
+                        self._run_wcc_for_affected_records()
+                else:
+                    # Use WCC clustering
+                    self._run_wcc_for_affected_records()
             else:
-                logging.info("    No affected records with edges to re-cluster via WCC")
+                logging.info("    No affected records with edges to re-cluster")
             
             # Create new Person clusters for ALL records that have componentId
             cluster_query = """
@@ -652,10 +788,8 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             sim_count = self._create_all_similarity()
             self.import_stats['similarity_relationships'] = sim_count
             
-            # Run WCC
-            self._project_wcc_graph()
-            self._run_wcc()
-            self._delete_wcc_projection()
+            # Run clustering (Louvain with edge weights)
+            self._run_clustering(node_label="PersonRecord", use_louvain=self.use_louvain)
             
             # Create clusters
             cluster_count = self._create_person_clusters()
@@ -757,10 +891,16 @@ class MinimalBaseImporter:
 
 
 # Factory for standalone testing
-def create_standalone_importer(database: str = "synthetic"):
-    """Create importer using minimal base for testing."""
+def create_standalone_importer(database: str = "synthetic", use_louvain: bool = True):
+    """
+    Create importer using minimal base for testing.
+    
+    Args:
+        database: Neo4j database name
+        use_louvain: If True, use Louvain clustering. If False, use WCC.
+    """
     SyntheticImporter = synthetic_importer_factory(MinimalBaseImporter, "neo4j")
-    importer = SyntheticImporter(database=database)
+    importer = SyntheticImporter(database=database, use_louvain=use_louvain)
     return importer
 
 

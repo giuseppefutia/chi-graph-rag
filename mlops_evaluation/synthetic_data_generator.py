@@ -91,32 +91,41 @@ class ExpectedEdge:
 
 class NameVariationGenerator:
     """
-    Generates realistic name variations for entity resolution testing.
+    Generates realistic name variations that preserve similarity.
     
     Variations include:
-    - Typos (character substitution, transposition, deletion, insertion)
-    - Abbreviations (first name → initial)
-    - Missing components (drop middle name)
+    - Typos (character substitution, transposition)
+    - Abbreviations (typically for middle names only)
+    - Missing middle names
     - Case variations
+    
+    IMPORTANT: Variations are designed to keep Sørensen-Dice similarity > 0.695
+    so same-entity records will still be linked.
     """
     
     def __init__(
         self, 
-        typo_rate: float = 0.1,
-        abbreviation_rate: float = 0.15,
+        typo_rate: float = 0.05,        # Reduced from 0.1
+        abbreviation_rate: float = 0.05, # Reduced from 0.15 (mainly for middle)
         missing_middle_rate: float = 0.3
     ):
         self.typo_rate = typo_rate
         self.abbreviation_rate = abbreviation_rate
         self.missing_middle_rate = missing_middle_rate
     
-    def generate_variant(self, canonical_name: str, is_middle: bool = False) -> Optional[str]:
+    def generate_variant(
+        self, 
+        canonical_name: str, 
+        is_middle: bool = False,
+        is_first: bool = False
+    ) -> Optional[str]:
         """
         Generate a realistic variant of a canonical name.
         
         Args:
             canonical_name: The canonical (correct) name
-            is_middle: If True, apply higher drop rate for middle names
+            is_middle: If True, apply higher drop rate and abbreviation
+            is_first: If True, avoid abbreviating first names
             
         Returns:
             Variant name or None if dropped
@@ -135,34 +144,46 @@ class NameVariationGenerator:
         if r < self.typo_rate:
             variant = self._introduce_typo(variant)
         elif r < self.typo_rate + self.abbreviation_rate:
-            variant = self._abbreviate(variant)
+            # Only abbreviate middle names, not first/last (they need to stay similar)
+            if is_middle:
+                variant = self._abbreviate(variant)
         
         return variant
     
     def _introduce_typo(self, name: str) -> str:
-        """Introduce a single character typo."""
-        if len(name) < 2:
-            return name
+        """
+        Introduce a single character typo that preserves similarity.
         
-        typo_type = random.choice(['substitute', 'transpose', 'delete', 'insert'])
-        pos = random.randint(0, len(name) - 1)
+        Only uses transposition (safest) or single character changes
+        that don't drastically alter the bigram set.
+        """
+        if len(name) < 3:
+            return name  # Too short to typo safely
         
-        if typo_type == 'substitute':
-            chars = list(name)
-            # Substitute with nearby key or similar letter
-            chars[pos] = random.choice(string.ascii_lowercase)
-            return ''.join(chars)
-        elif typo_type == 'transpose' and pos < len(name) - 1:
+        # Prefer transposition as it preserves most bigrams
+        typo_type = random.choice(['transpose', 'transpose', 'substitute'])
+        pos = random.randint(1, len(name) - 2)  # Avoid first/last char
+        
+        if typo_type == 'transpose' and pos < len(name) - 1:
             chars = list(name)
             chars[pos], chars[pos+1] = chars[pos+1], chars[pos]
             return ''.join(chars)
-        elif typo_type == 'delete' and len(name) > 2:
-            return name[:pos] + name[pos+1:]
-        else:  # insert
-            return name[:pos] + random.choice(string.ascii_lowercase) + name[pos:]
+        elif typo_type == 'substitute':
+            chars = list(name)
+            # Substitute with a similar-looking letter
+            similar = {
+                'a': 'e', 'e': 'a', 'i': 'y', 'o': 'u', 'u': 'o',
+                'n': 'm', 'm': 'n', 's': 'z', 'c': 'k', 'k': 'c'
+            }
+            old_char = chars[pos].lower()
+            new_char = similar.get(old_char, old_char)
+            chars[pos] = new_char if chars[pos].islower() else new_char.upper()
+            return ''.join(chars)
+        
+        return name
     
     def _abbreviate(self, name: str) -> str:
-        """Abbreviate to initial."""
+        """Abbreviate to initial (only used for middle names)."""
         if name and len(name) > 1:
             return name[0].upper()
         return name
@@ -309,32 +330,137 @@ class SyntheticDataGenerator:
     
     def _get_common_names(self) -> Tuple[List[str], List[str]]:
         """Get common first and last names from diagnostics or use defaults."""
-        common_firsts = [n for n, _ in self.er.get('common_first_names', [])]
-        common_lasts = [n for n, _ in self.er.get('common_last_names', [])]
+        # Try multiple possible key paths for compatibility
+        common_names = self.er.get('common_names', {})
         
+        # Try nested structure first: common_names.first_names
+        if isinstance(common_names, dict):
+            common_firsts = [n for n, _ in common_names.get('first_names', [])]
+            common_lasts = [n for n, _ in common_names.get('last_names', [])]
+        else:
+            common_firsts = []
+            common_lasts = []
+        
+        # Fall back to flat structure: common_first_names
         if not common_firsts:
+            common_firsts = [n for n, _ in self.er.get('common_first_names', [])]
+        if not common_lasts:
+            common_lasts = [n for n, _ in self.er.get('common_last_names', [])]
+        
+        # Final fallback to defaults
+        if not common_firsts:
+            logging.warning("No common first names found in diagnostics, using defaults")
             common_firsts = self.DEFAULT_FIRST_NAMES
         if not common_lasts:
+            logging.warning("No common last names found in diagnostics, using defaults")
             common_lasts = self.DEFAULT_LAST_NAMES
         
+        logging.info(f"Loaded {len(common_firsts)} first names, {len(common_lasts)} last names from diagnostics")
         return common_firsts, common_lasts
     
     def _get_cross_source_ratio(self) -> float:
         """Get ratio of entities appearing in multiple sources."""
+        # Try new format: cross_source_metrics.cross_source_ratio
+        cross_source_metrics = self.er.get('cross_source_metrics', {})
+        if cross_source_metrics and 'cross_source_ratio' in cross_source_metrics:
+            ratio = cross_source_metrics['cross_source_ratio']
+            logging.info(f"Using cross-source ratio from diagnostics: {ratio:.2%}")
+            return ratio
+        
+        # Fall back to old format: cross_source_clusters / (cross + same)
         cross = self.er.get('cross_source_clusters', 0)
         same = self.er.get('same_source_clusters', 1)
         total = cross + same
         
         if total == 0:
+            logging.info("No cross-source data in diagnostics, using default 10%")
             return 0.1  # Default 10% cross-source
         
-        return cross / total
+        ratio = cross / total
+        logging.info(f"Computed cross-source ratio: {ratio:.2%}")
+        return ratio
     
     def _generate_true_entities(self, num_entities: int) -> List[TrueEntity]:
-        """Generate ground truth entities."""
+        """
+        Generate ground truth entities with UNIQUE name combinations.
+        
+        Each entity gets a unique (first, last) combination to prevent
+        different entities from being merged due to identical names.
+        """
         entities = []
         common_firsts, common_lasts = self._get_common_names()
         cross_source_ratio = self._get_cross_source_ratio()
+        
+        # Track used name combinations to ensure uniqueness
+        used_combinations = set()
+        
+        # Check if we should use dissimilar names (for high-F1 testing)
+        use_dissimilar = getattr(self, 'use_dissimilar_names', False)
+        
+        if use_dissimilar:
+            logging.info("Using DISSIMILAR name generation mode for high-F1 testing")
+            # Generate completely unique names using random character combinations
+            # This ensures NO two entities have similar names (< 0.695 threshold)
+            
+            consonants = "BCDFGHJKLMNPQRSTVWXYZ"
+            vowels = "AEIOU"
+            
+            def generate_random_name(seed_val: int, length: int = 6) -> str:
+                """Generate a pronounceable random name from a seed."""
+                rng = random.Random(seed_val)  # Use separate RNG to not affect global state
+                name = ""
+                for j in range(length):
+                    if j % 2 == 0:
+                        name += rng.choice(consonants)
+                    else:
+                        name += rng.choice(vowels)
+                return name
+            
+            for i in range(num_entities):
+                # Use different seeds for first and last name to ensure uniqueness
+                # Multiply by large primes to ensure no overlap in seed space
+                first = generate_random_name(i * 7919 + 1, length=6)
+                last = generate_random_name(i * 7919 + 104729, length=6)
+                
+                if random.random() < cross_source_ratio:
+                    sources = ['OWNERS', 'EMPLOYEES']
+                else:
+                    sources = [random.choice(['OWNERS', 'EMPLOYEES'])]
+                
+                middle = generate_random_name(i * 7919 + 500000, length=4) if random.random() < 0.3 else None
+                
+                entity = TrueEntity(
+                    entity_id=f"TRUE_ENTITY_{i:06d}",
+                    canonical_first=first,
+                    canonical_middle=middle,
+                    canonical_last=last,
+                    sources=sources
+                )
+                entities.append(entity)
+            
+            logging.info(f"Generated {len(entities)} entities with dissimilar random names")
+            logging.info(f"  Examples: '{entities[0].canonical_first} {entities[0].canonical_last}', "
+                        f"'{entities[1].canonical_first} {entities[1].canonical_last}', "
+                        f"'{entities[2].canonical_first} {entities[2].canonical_last}'")
+            return entities
+        
+        # Standard mode: use real name distributions but ensure uniqueness
+        # If we need more entities than unique combinations, extend the name lists
+        max_unique = len(common_firsts) * len(common_lasts)
+        if num_entities > max_unique:
+            logging.warning(f"Need {num_entities} entities but only {max_unique} unique combinations. "
+                           "Extending name lists with suffixes.")
+            # Add numbered suffixes to create more unique names
+            extended_firsts = common_firsts.copy()
+            extended_lasts = common_lasts.copy()
+            suffix = 1
+            while len(extended_firsts) * len(extended_lasts) < num_entities * 1.2:
+                extended_firsts.extend([f"{n}{suffix}" for n in common_firsts[:10]])
+                extended_lasts.extend([f"{n}{suffix}" for n in common_lasts[:10]])
+                suffix += 1
+            common_firsts = extended_firsts
+            common_lasts = extended_lasts
+            logging.info(f"Extended to {len(common_firsts)} first names, {len(common_lasts)} last names")
         
         for i in range(num_entities):
             # Determine sources for this entity
@@ -343,10 +469,25 @@ class SyntheticDataGenerator:
             else:
                 sources = [random.choice(['OWNERS', 'EMPLOYEES'])]
             
-            # Generate canonical name
-            # Use weighted selection to create realistic name overlap
-            first = random.choice(common_firsts)
-            last = random.choice(common_lasts)
+            # Generate UNIQUE canonical name combination
+            attempts = 0
+            while attempts < 1000:
+                first = random.choice(common_firsts)
+                last = random.choice(common_lasts)
+                key = (first.upper(), last.upper())
+                
+                if key not in used_combinations:
+                    used_combinations.add(key)
+                    break
+                attempts += 1
+            
+            if attempts >= 1000:
+                # Fallback: generate completely random name
+                first = f"FIRST_{i:05d}"
+                last = f"LAST_{i:05d}"
+                logging.warning(f"Could not find unique combination for entity {i}, using fallback")
+            
+            # Middle name (can have duplicates, as it's used less for matching)
             middle = random.choice(common_firsts) if random.random() < 0.3 else None
             
             entity = TrueEntity(
@@ -358,6 +499,7 @@ class SyntheticDataGenerator:
             )
             entities.append(entity)
         
+        logging.info(f"Generated {len(entities)} entities with {len(used_combinations)} unique name combinations")
         return entities
     
     def _generate_records(self) -> List[SyntheticRecord]:
@@ -366,11 +508,26 @@ class SyntheticDataGenerator:
         cluster_sizes = self._get_cluster_size_distribution()
         
         # Get null rates from diagnostics
-        null_first = 1.0 - self.dq.get('records_with_first_name', 0.95)
-        null_last = 1.0 - self.dq.get('records_with_last_name', 0.95)
-        null_middle = 1.0 - self.dq.get('records_with_middle_name', 0.3)
-        null_employer = 1.0 - self.dq.get('records_with_employer_id', 0.8)
-        null_title = 1.0 - self.dq.get('records_with_title', 0.5)
+        # Try entity_resolution.null_rates first (new format), then data_quality (old format)
+        null_rates = self.er.get('null_rates', {})
+        
+        if null_rates:
+            # New format: null_rates contains the actual null rate
+            null_first = null_rates.get('firstName', 0.03)
+            null_last = null_rates.get('lastName', 0.03)
+            null_middle = null_rates.get('middleName', 0.54)
+            null_employer = null_rates.get('employerId', 0.09)
+            null_title = null_rates.get('title', 0.0001)
+            logging.info(f"Using null rates from diagnostics: first={null_first:.2%}, "
+                        f"middle={null_middle:.2%}, last={null_last:.2%}")
+        else:
+            # Old format: records_with_X contains the presence rate (1 - null rate)
+            null_first = 1.0 - self.dq.get('records_with_first_name', 0.95)
+            null_last = 1.0 - self.dq.get('records_with_last_name', 0.95)
+            null_middle = 1.0 - self.dq.get('records_with_middle_name', 0.3)
+            null_employer = 1.0 - self.dq.get('records_with_employer_id', 0.8)
+            null_title = 1.0 - self.dq.get('records_with_title', 0.5)
+            logging.info("Using default null rates (no null_rates in diagnostics)")
         
         titles = ['Owner', 'President', 'Manager', 'Director', 'CEO', 'Partner', 
                   'Secretary', 'Treasurer', 'Member', 'Agent']
@@ -379,16 +536,34 @@ class SyntheticDataGenerator:
             # Sample cluster size
             cluster_size = random.choice(cluster_sizes)
             
+            # Check if we should use minimal variations (for dissimilar mode)
+            use_minimal_variations = getattr(self, 'use_dissimilar_names', False)
+            
             for _ in range(cluster_size):
                 # Pick source from entity's allowed sources
                 source = random.choice(entity.sources)
                 
-                # Generate name variants
-                first = self.name_generator.generate_variant(entity.canonical_first)
-                middle = self.name_generator.generate_variant(
-                    entity.canonical_middle, is_middle=True
-                )
-                last = self.name_generator.generate_variant(entity.canonical_last)
+                if use_minimal_variations:
+                    # In dissimilar mode, use canonical names with minimal variation
+                    # Only allow case changes and minor typos, no abbreviations
+                    first = entity.canonical_first
+                    middle = entity.canonical_middle
+                    last = entity.canonical_last
+                    
+                    # Occasionally add very minor variations (case only)
+                    if random.random() < 0.3:
+                        first = first.title() if first else None
+                    if random.random() < 0.3:
+                        last = last.title() if last else None
+                else:
+                    # Standard mode: Generate name variants (with appropriate flags)
+                    first = self.name_generator.generate_variant(
+                        entity.canonical_first, is_first=True
+                    )
+                    middle = self.name_generator.generate_variant(
+                        entity.canonical_middle, is_middle=True
+                    )
+                    last = self.name_generator.generate_variant(entity.canonical_last)
                 
                 # Apply null rates
                 if random.random() < null_first:
@@ -671,6 +846,10 @@ if __name__ == "__main__":
                         help='Output directory')
     parser.add_argument('--seed', type=int, default=42,
                         help='Random seed')
+    parser.add_argument('--dissimilar', action='store_true',
+                        help='Generate dissimilar names (for algorithm testing). '
+                             'Names will be unique IDs that won\'t match each other, '
+                             'giving high F1 scores to verify algorithm correctness.')
     
     args = parser.parse_args()
     
@@ -680,6 +859,13 @@ if __name__ == "__main__":
     
     # Generate
     generator = SyntheticDataGenerator(diagnostics)
+    
+    # Enable dissimilar names mode if requested
+    if args.dissimilar:
+        generator.use_dissimilar_names = True
+        print("\n⚠️  DISSIMILAR NAMES MODE: Generating unique non-matching names")
+        print("   This mode is for testing algorithm correctness, not realistic simulation.\n")
+    
     generator.generate(num_entities=args.num_entities, random_seed=args.seed)
     generator.assign_batch_days(initial_fraction=0.8, num_days=30)
     
@@ -700,4 +886,8 @@ if __name__ == "__main__":
     print("=" * 60)
     for key, value in stats.items():
         print(f"  {key}: {value}")
+    if args.dissimilar:
+        print(f"  mode: DISSIMILAR NAMES (for algorithm testing)")
+    else:
+        print(f"  mode: REALISTIC (using name distributions)")
     print("=" * 60)

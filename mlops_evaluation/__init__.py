@@ -42,6 +42,16 @@ from .update_decision_engine import (
     create_default_policies,
 )
 
+from .synthetic_importer import (
+    synthetic_importer_factory,
+    create_standalone_importer,
+)
+
+from .graph_diagnostics import (
+    SyntheticDataDiagnostics,
+    collect_after_import,
+)
+
 from .evaluation_metrics import (
     EntityResolutionEvaluator,
     FullTextSearchEvaluator,
@@ -62,12 +72,20 @@ __version__ = "0.1.0"
 __author__ = "MLOps KG Research"
 
 __all__ = [
-    # Synthetic data
+    # Synthetic data generation
     'SyntheticDataGenerator',
     'TrueEntity', 
     'SyntheticRecord',
     'NameVariationGenerator',
     'sorensen_dice_similarity',
+    
+    # Synthetic data import
+    'synthetic_importer_factory',
+    'create_standalone_importer',
+    
+    # Graph diagnostics (extends your import_profiler.py)
+    'SyntheticDataDiagnostics',
+    'collect_after_import',
     
     # Decision engine
     'UpdateDecisionEngine',
