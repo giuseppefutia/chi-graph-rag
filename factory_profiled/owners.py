@@ -6,6 +6,7 @@ def chi_people_importer_factory_profiled(base_importer_cls, backend: str):
     from profiling.import_profiler import ProfiledChicagoImporter
     
     class ChicagoPeopleImporter(ProfiledChicagoImporter, base_importer_cls):
+        
         def __init__(self):
             super().__init__()
             self.backend = backend
@@ -107,7 +108,7 @@ if __name__ == '__main__':
 
     run_backend_importer(
         chi_people_importer_factory_profiled,
-        description="Run Chicago People Importer with selected backend.",
+        description="Run Chicago People Importer (PROFILED) with selected backend.",
         file_help="Path to the Business Owners CSV file",
         default_base_path="./data/"
     )
