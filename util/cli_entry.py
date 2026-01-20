@@ -1,7 +1,20 @@
 import argparse
 from util.logger import setup_logging
 from util.cli_utils import run_importer, run_updater
-from importer.neo4j_importer import Neo4jBaseImporter
+from graph_importers import (
+    Neo4jBaseImporter,
+    MemgraphBaseImporter,
+    TuringDBBaseImporter,
+    FalkorDBBaseImporter,
+)
+
+# Backend mapping - extend this to add new backends
+BACKEND_MAP = {
+    "neo4j": Neo4jBaseImporter,
+    "memgraph": MemgraphBaseImporter,
+    "turingdb": TuringDBBaseImporter,
+    "falkordb": FalkorDBBaseImporter,
+}
 
 def run_backend_importer(
     importer_factory_func,
@@ -13,7 +26,7 @@ def run_backend_importer(
     setup_logging()
 
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--backend", choices=["neo4j"], required=True,
+    parser.add_argument("--backend", choices=list(BACKEND_MAP.keys()), required=True,
                         help="Which importer backend to use")
     
     # Only require --file if the importing flow needs it
@@ -27,11 +40,7 @@ def run_backend_importer(
 
     args = parser.parse_args()
 
-    backend_map = {
-        "neo4j": Neo4jBaseImporter,
-    }
-
-    base_cls = backend_map.get(args.backend)
+    base_cls = BACKEND_MAP.get(args.backend)
     if base_cls is None:
         raise ValueError(f"Unsupported backend: {args.backend}")
 

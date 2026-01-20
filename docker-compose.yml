@@ -1,18 +1,67 @@
 services:
-  neo4j:
-    image: neo4j:latest
-    container_name: neo_research
+  # =============================================================================
+  # MEMGRAPH - In-Memory Graph Database
+  # =============================================================================
+  memgraph:
+    image: memgraph/memgraph-mage:latest
+    container_name: memgraph-mage
     volumes:
-      - /$HOME/neo4j/logs:/logs
-      - /$HOME/neo4j/config:/config
-      - /$HOME/neo4j/data:/data
-      - /$HOME/neo4j/plugins:/plugins
-    environment:
-      - NEO4J_AUTH=neo4j/neo4j2025!
-      - NEO4J_apoc_export_file_enabled=true
-      - NEO4J_apoc_import_file_enabled=true
-      - NEO4J_apoc_import_file_use__neo4j__config=true
-      - NEO4J_PLUGINS=["apoc", "graph-data-science"]
+      - memgraph-lib:/var/lib/memgraph
+      - memgraph-log:/var/log/memgraph
     ports:
-      - "7474:7474"
-      - "7687:7687"
+      - "7688:7687"   # Bolt (remapped to avoid Neo4j conflict)
+      - "7444:7444"   # Monitoring
+    command:
+      - "--log-level=TRACE"
+      - "--storage-properties-on-edges=true"
+    restart: unless-stopped
+
+  memgraph-lab:
+    image: memgraph/lab:latest
+    container_name: memgraph-lab
+    ports:
+      - "3001:3000"   # Web UI
+    depends_on:
+      - memgraph
+    environment:
+      - QUICK_CONNECT_MG_HOST=memgraph
+      - QUICK_CONNECT_MG_PORT=7687
+    restart: unless-stopped
+
+  # =============================================================================
+  # TURINGDB - Column-Oriented Graph Database
+  # =============================================================================
+  turingdb:
+    image: turingdbai/turingdb:nightly
+    container_name: turingdb
+    ports:
+      - "6666:6666"   # REST API
+    volumes:
+      - turingdb-data:/data
+    restart: unless-stopped
+
+  # =============================================================================
+  # FALKORDB - Redis-based Graph Database
+  # =============================================================================
+  falkordb:
+    image: falkordb/falkordb:latest
+    container_name: falkordb
+    ports:
+      - "6379:6379"   # Redis
+      - "7689:7687"   # Bolt (remapped to avoid conflicts)
+      - "3002:3000"   # Web UI
+    environment:
+      - FALKORDB_ARGS=BOLT_PORT 7687
+    volumes:
+      - falkordb-data:/data
+    restart: unless-stopped
+
+volumes:
+  neo4j-logs:
+  neo4j-config:
+  neo4j-data:
+  neo4j-plugins:
+  memgraph-lib:
+  memgraph-log:
+  turingdb-data:
+  falkordb-data:
