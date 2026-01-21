@@ -131,22 +131,58 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             logging.info("Starting initial load (day 0)...")
             
             # Step 1: Import PersonRecord nodes
-            logging.info("  Importing PersonRecord nodes...")
-            self._import_person_records(filepath, batch_day=0)
+            if hasattr(self, '_track_step_start'):
+                self._track_step_start("Import PersonRecord nodes")
+            try:
+                logging.info("  Importing PersonRecord nodes...")
+                self._import_person_records(filepath, batch_day=0)
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=True)
+            except Exception as e:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=False, error=str(e))
+                raise
             
             # Step 2: Create similarity relationships
-            logging.info("  Creating similarity relationships...")
-            sim_count = self._create_all_similarity()
-            self.import_stats['similarity_relationships'] = sim_count
+            if hasattr(self, '_track_step_start'):
+                self._track_step_start("Create similarity relationships")
+            try:
+                logging.info("  Creating similarity relationships...")
+                sim_count = self._create_all_similarity()
+                self.import_stats['similarity_relationships'] = sim_count
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=True)
+            except Exception as e:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=False, error=str(e))
+                raise
             
             # Step 3: Run clustering (Louvain with edge weights)
-            logging.info("  Running clustering...")
-            self._run_clustering(node_label="PersonRecord", use_louvain=self.use_louvain)
+            if hasattr(self, '_track_step_start'):
+                self._track_step_start("Run clustering")
+            try:
+                logging.info("  Running clustering...")
+                self._run_clustering(node_label="PersonRecord", use_louvain=self.use_louvain)
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=True)
+            except Exception as e:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=False, error=str(e))
+                raise
             
             # Step 4: Create Person clusters
-            logging.info("  Creating Person clusters...")
-            cluster_count = self._create_person_clusters()
-            self.import_stats['clusters_created'] = cluster_count
+            if hasattr(self, '_track_step_start'):
+                self._track_step_start("Create Person clusters")
+            try:
+                logging.info("  Creating Person clusters...")
+                cluster_count = self._create_person_clusters()
+                self.import_stats['clusters_created'] = cluster_count
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=True)
+            except Exception as e:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=False, error=str(e))
+                raise
             
             logging.info(f"Initial load complete: {self.import_stats}")
             return self.import_stats
@@ -439,27 +475,72 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             }
             
             # Step 1: Import as NewRecord
-            logging.info("  Importing new PersonRecord nodes...")
-            self._import_person_records_as_new(filepath, day)
+            if hasattr(self, '_track_step_start'):
+                self._track_step_start("Import new PersonRecord nodes")
+            try:
+                logging.info("  Importing new PersonRecord nodes...")
+                self._import_person_records_as_new(filepath, day)
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=True)
+            except Exception as e:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=False, error=str(e))
+                raise
             
             # Step 2: Create similarity for new records only
-            logging.info("  Creating similarity for new records...")
-            sim_count = self._create_new_record_similarity()
-            self.import_stats['similarity_relationships'] = sim_count
+            if hasattr(self, '_track_step_start'):
+                self._track_step_start("Create similarity for new records")
+            try:
+                logging.info("  Creating similarity for new records...")
+                sim_count = self._create_new_record_similarity()
+                self.import_stats['similarity_relationships'] = sim_count
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=True)
+            except Exception as e:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=False, error=str(e))
+                raise
             
             # Step 3: Label affected nodes
-            logging.info("  Labeling affected nodes...")
-            affected = self._label_affected_nodes()
-            self.import_stats['affected_records'] = affected
+            if hasattr(self, '_track_step_start'):
+                self._track_step_start("Label affected nodes")
+            try:
+                logging.info("  Labeling affected nodes...")
+                affected = self._label_affected_nodes()
+                self.import_stats['affected_records'] = affected
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=True)
+            except Exception as e:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=False, error=str(e))
+                raise
             
             # Step 4: Re-cluster affected
-            logging.info("  Re-clustering affected records...")
-            clusters = self._resolve_affected_records()
-            self.import_stats['clusters_created'] = clusters
+            if hasattr(self, '_track_step_start'):
+                self._track_step_start("Re-cluster affected records")
+            try:
+                logging.info("  Re-clustering affected records...")
+                clusters = self._resolve_affected_records()
+                self.import_stats['clusters_created'] = clusters
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=True)
+            except Exception as e:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=False, error=str(e))
+                raise
             
             # Step 5: Cleanup labels
-            logging.info("  Cleaning up temporary labels...")
-            self._cleanup_labels()
+            if hasattr(self, '_track_step_start'):
+                self._track_step_start("Cleanup temporary labels")
+            try:
+                logging.info("  Cleaning up temporary labels...")
+                self._cleanup_labels()
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=True)
+            except Exception as e:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=False, error=str(e))
+                raise
             
             logging.info(f"Day {day} import complete: {self.import_stats}")
             return self.import_stats
@@ -745,55 +826,100 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             """
             logging.info(f"Starting full rebuild up to day {day}...")
             
-            # Clear existing data
-            self._clear_all_data()
+            # Step 1: Clear existing data
+            if hasattr(self, '_track_step_start'):
+                self._track_step_start("Clear existing data")
+            try:
+                self._clear_all_data()
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=True)
+            except Exception as e:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=False, error=str(e))
+                raise
             
-            # Import all records up to day
-            import_query = """
-            UNWIND $batch as item
-            MERGE (n:PersonRecord {id: item.RECORD_ID})
-            SET n.firstName = CASE WHEN item.`Owner First Name` = '' THEN NULL 
-                                   ELSE item.`Owner First Name` END
-            SET n.lastName = CASE WHEN item.`Owner Last Name` = '' THEN NULL 
-                                  ELSE item.`Owner Last Name` END
-            SET n.middleName = CASE WHEN item.`Owner Middle Initial` = '' THEN NULL 
-                                    ELSE item.`Owner Middle Initial` END
-            SET n.fullName = CASE
-                WHEN trim(coalesce(item.`Owner First Name`, '') + ' ' +
-                         coalesce(item.`Owner Middle Initial`, '') + ' ' +
-                         coalesce(item.`Owner Last Name`, '')) IN ['', ' '] THEN NULL
-                ELSE trim(
-                    coalesce(item.`Owner First Name`, '') + ' ' +
-                    coalesce(item.`Owner Middle Initial`, '') + ' ' +
-                    coalesce(item.`Owner Last Name`, '')
-                )
-            END
-            SET n.source = item.DATA_SOURCE
-            SET n.employerId = item.`Account Number`
-            SET n.title = item.Title
-            SET n.trueEntityId = item.TRUE_ENTITY_ID
-            SET n.batchDay = toInteger(item.BATCH_DAY)
-            """
+            # Step 2: Import all records up to day
+            if hasattr(self, '_track_step_start'):
+                self._track_step_start("Import PersonRecord nodes")
+            try:
+                import_query = """
+                UNWIND $batch as item
+                MERGE (n:PersonRecord {id: item.RECORD_ID})
+                SET n.firstName = CASE WHEN item.`Owner First Name` = '' THEN NULL 
+                                       ELSE item.`Owner First Name` END
+                SET n.lastName = CASE WHEN item.`Owner Last Name` = '' THEN NULL 
+                                      ELSE item.`Owner Last Name` END
+                SET n.middleName = CASE WHEN item.`Owner Middle Initial` = '' THEN NULL 
+                                        ELSE item.`Owner Middle Initial` END
+                SET n.fullName = CASE
+                    WHEN trim(coalesce(item.`Owner First Name`, '') + ' ' +
+                             coalesce(item.`Owner Middle Initial`, '') + ' ' +
+                             coalesce(item.`Owner Last Name`, '')) IN ['', ' '] THEN NULL
+                    ELSE trim(
+                        coalesce(item.`Owner First Name`, '') + ' ' +
+                        coalesce(item.`Owner Middle Initial`, '') + ' ' +
+                        coalesce(item.`Owner Last Name`, '')
+                    )
+                END
+                SET n.source = item.DATA_SOURCE
+                SET n.employerId = item.`Account Number`
+                SET n.title = item.Title
+                SET n.trueEntityId = item.TRUE_ENTITY_ID
+                SET n.batchDay = toInteger(item.BATCH_DAY)
+                """
+                
+                # Count records up to day
+                size = 0
+                for row in self.get_rows_up_to_day(filepath, day):
+                    size += 1
+                
+                rows = self.get_rows_up_to_day(filepath, day)
+                self.batch_store(import_query, rows, size=size)
+                self.import_stats['records_imported'] = size
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=True)
+            except Exception as e:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=False, error=str(e))
+                raise
             
-            # Count records up to day
-            size = 0
-            for row in self.get_rows_up_to_day(filepath, day):
-                size += 1
+            # Step 3: Create similarity
+            if hasattr(self, '_track_step_start'):
+                self._track_step_start("Create similarity relationships")
+            try:
+                sim_count = self._create_all_similarity()
+                self.import_stats['similarity_relationships'] = sim_count
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=True)
+            except Exception as e:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=False, error=str(e))
+                raise
             
-            rows = self.get_rows_up_to_day(filepath, day)
-            self.batch_store(import_query, rows, size=size)
-            self.import_stats['records_imported'] = size
+            # Step 4: Run clustering (Louvain with edge weights)
+            if hasattr(self, '_track_step_start'):
+                self._track_step_start("Run clustering")
+            try:
+                self._run_clustering(node_label="PersonRecord", use_louvain=self.use_louvain)
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=True)
+            except Exception as e:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=False, error=str(e))
+                raise
             
-            # Create similarity
-            sim_count = self._create_all_similarity()
-            self.import_stats['similarity_relationships'] = sim_count
-            
-            # Run clustering (Louvain with edge weights)
-            self._run_clustering(node_label="PersonRecord", use_louvain=self.use_louvain)
-            
-            # Create clusters
-            cluster_count = self._create_person_clusters()
-            self.import_stats['clusters_created'] = cluster_count
+            # Step 5: Create clusters
+            if hasattr(self, '_track_step_start'):
+                self._track_step_start("Create Person clusters")
+            try:
+                cluster_count = self._create_person_clusters()
+                self.import_stats['clusters_created'] = cluster_count
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=True)
+            except Exception as e:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=False, error=str(e))
+                raise
             
             logging.info(f"Full rebuild complete: {self.import_stats}")
             return self.import_stats
