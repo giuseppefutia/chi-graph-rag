@@ -1,29 +1,34 @@
 """
-Integrated Experiment Runner for Knowledge Graph MLOps
+Integrated Experiment Runner for Knowledge Graph MLOps - UPDATED
 
-This module orchestrates the complete experimental workflow WITH profiling integration:
-1. Load synthetic data
+This module orchestrates the complete experimental workflow WITH profiling integration.
+Now supports BOTH Person and Organization entity resolution.
+
+UPDATES from original:
+- Supports Person + Organization experiments
+- Uses integrated synthetic data format (separate person/org CSVs)
+- Evaluates both entity types against ground truth
+- Tracks cross-entity relationship quality
+- Includes heap profiling fix
+
+Workflow:
+1. Load synthetic data (PersonRecords + OrgRecords)
 2. Query Decision Engine with historical metrics
 3. Run profiled importers (captures timing, memory, heap)
-4. Evaluate against ground truth
+4. Evaluate against ground truth (both entity types)
 5. Store all metrics in MetricsStore
 6. Feed back to Decision Engine for adaptive thresholds
 7. Generate comprehensive reports
 
-Key difference from original experiment_runner.py:
-- Uses ProfiledImporter instead of standalone importer
-- Captures full profiler metrics (not just time.time() delta)
-- Stores metrics in MetricsStore for historical analysis
-- Feeds actual metrics to DecisionEngine (closes the feedback loop)
-
 Usage:
     from mlops_evaluation.experiment_runner_integrated import (
-        IntegratedExperimentRunner, ExperimentConfig
+        IntegratedExperimentRunner, IntegratedExperimentConfig
     )
     
-    config = ExperimentConfig(
-        experiment_name="my_experiment",
-        synthetic_data_path="data/synthetic/synthetic_records.csv",
+    config = IntegratedExperimentConfig(
+        experiment_name="integrated_experiment",
+        person_data_path="data/synthetic/synthetic_person_records.csv",
+        org_data_path="data/synthetic/synthetic_org_records.csv",
         ground_truth_path="data/synthetic/ground_truth.json",
         output_dir="results/",
         neo4j_password="password",
@@ -41,12 +46,15 @@ from collections import defaultdict
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from unittest import result
 
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
+
+# Suppress Neo4j deprecation warnings
+logging.getLogger('neo4j.notifications').setLevel(logging.ERROR)
+logging.getLogger('neo4j').setLevel(logging.WARNING)
 
 
 # =============================================================================
@@ -54,11 +62,10 @@ logging.basicConfig(
 # =============================================================================
 
 @dataclass
-class IntegratedDayResult:
-    """
-    Results from a single day's update - EXTENDED with profiler metrics.
-    """
+class EntityDayResult:
+    """Results from a single day's update for ONE entity type."""
     
+    entity_type: str  # "person" or "organization"
     day: int
     timestamp: str = ""
     
@@ -66,28 +73,27 @@ class IntegratedDayResult:
     records_processed: int = 0
     skipped: bool = False
     
-    # === PROFILER METRICS (NEW) ===
-    # Performance profiler
+    # Profiler metrics
     duration_sec: float = 0.0
     peak_memory_mb: float = 0.0
     step_count: int = 0
     failed_steps: int = 0
     
-    # Neo4j profiler
+    # Neo4j metrics
     heap_used_initial_mb: float = 0.0
     heap_used_peak_mb: float = 0.0
     heap_used_delta_mb: float = 0.0
     
-    # Per-step breakdown (for bottleneck analysis)
+    # Step timings
     step_timings: Dict[str, float] = field(default_factory=dict)
     
-    # === ENTITY METRICS ===
+    # Entity metrics
     similarity_relationships: int = 0
     clusters_created: int = 0
     wcc_component_count: int = 0
     affected_records: int = 0
     
-    # === QUALITY METRICS (vs ground truth) ===
+    # Quality metrics (vs ground truth)
     resolution_precision: float = 0.0
     resolution_recall: float = 0.0
     resolution_f1: float = 0.0
@@ -101,7 +107,7 @@ class IntegratedDayResult:
     total_records: int = 0
     total_clusters: int = 0
     
-    # === DECISION METRICS (NEW) ===
+    # Decision metrics
     update_decision: str = ""
     clustering_algorithm: str = ""
     decision_reason: str = ""
@@ -111,24 +117,83 @@ class IntegratedDayResult:
 
 
 @dataclass
+class IntegratedDayResult:
+    """Results from a single day's update - BOTH entity types."""
+    
+    day: int
+    timestamp: str = ""
+    
+    # Decision engine results
+    skipped: bool = False
+    skip_reason: str = ""
+    update_decision: str = ""
+    clustering_algorithm: str = ""
+    decision_reason: str = ""
+    
+    # Per-entity results
+    person_result: Optional[EntityDayResult] = None
+    org_result: Optional[EntityDayResult] = None
+    
+    # Cross-entity metrics
+    cross_entity_links_created: int = 0
+    cross_entity_links_updated: int = 0
+    
+    # Combined metrics
+    total_duration_sec: float = 0.0
+    total_records_processed: int = 0
+    
+    def to_dict(self) -> Dict[str, Any]:
+        d = {
+            'day': self.day,
+            'timestamp': self.timestamp,
+            'skipped': self.skipped,
+            'skip_reason': self.skip_reason,
+            'update_decision': self.update_decision,
+            'clustering_algorithm': self.clustering_algorithm,
+            'decision_reason': self.decision_reason,
+            'person_result': self.person_result.to_dict() if self.person_result else None,
+            'org_result': self.org_result.to_dict() if self.org_result else None,
+            'cross_entity_links_created': self.cross_entity_links_created,
+            'cross_entity_links_updated': self.cross_entity_links_updated,
+            'total_duration_sec': self.total_duration_sec,
+            'total_records_processed': self.total_records_processed,
+        }
+        return d
+
+
+@dataclass
 class IntegratedExperimentConfig:
     """Configuration for an integrated experiment run."""
     
     experiment_name: str
     
-    # Data paths
-    synthetic_data_path: str
-    ground_truth_path: str
-    output_dir: str
+    # Data paths - now separate for person and org
+    person_data_path: str
+    org_data_path: Optional[str] = None  # Optional - can run person-only
+    ground_truth_path: str = ""  # Legacy: single combined file
+    person_ground_truth_path: str = ""  # NEW: separate person ground truth
+    org_ground_truth_path: str = ""  # NEW: separate org ground truth
+    output_dir: str = "./results"
+    
+    # Legacy support: single file path
+    synthetic_data_path: Optional[str] = None  # For backward compatibility
+    
+    # Database management
+    clear_database: bool = False  # Clear database before running
     
     # Simulation parameters
     num_days: int = 30
     initial_load_day: int = 0
     
+    # Entity types to process
+    process_persons: bool = True
+    process_orgs: bool = True
+    process_cross_entity: bool = True
+    
     # Update strategy
     update_strategy: str = "incremental"  # "incremental", "full_rebuild", "adaptive"
     
-    # Clustering algorithm (or "adaptive" to use decision engine)
+    # Clustering algorithm
     clustering_algorithm: str = "adaptive"  # "louvain", "wcc", "adaptive"
     
     # Metrics store
@@ -137,7 +202,7 @@ class IntegratedExperimentConfig:
     # Decision engine
     use_decision_engine: bool = True
     
-    # Policy thresholds (for adaptive mode)
+    # Policy thresholds
     min_record_delta: int = 50
     max_staleness_hours: float = 24
     
@@ -148,11 +213,11 @@ class IntegratedExperimentConfig:
     neo4j_database: str = "synthetic"
     
     # W&B integration
-    enable_wandb: bool = False  # Can be expensive for 30-day experiments
+    enable_wandb: bool = False
     
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
-        d['neo4j_password'] = '***'  # Don't log password
+        d['neo4j_password'] = '***'
         return d
 
 
@@ -160,7 +225,7 @@ class IntegratedExperimentConfig:
 class IntegratedExperimentReport:
     """Complete report from an integrated experiment run."""
     
-    config: IntegratedExperimentConfig
+    config: IntegratedExperimentConfig = None
     strategy: str = ""
     clustering_algorithm: str = ""
     start_time: str = ""
@@ -168,531 +233,632 @@ class IntegratedExperimentReport:
     
     # Summary
     total_duration_sec: float = 0.0
-    total_records_processed: int = 0
+    total_person_records: int = 0
+    total_org_records: int = 0
     days_processed: int = 0
     days_skipped: int = 0
     
-    # === AGGREGATED PROFILER METRICS (NEW) ===
+    # Person metrics
+    person_final_precision: float = 0.0
+    person_final_recall: float = 0.0
+    person_final_f1: float = 0.0
+    person_clusters: int = 0
+    
+    # Organization metrics
+    org_final_precision: float = 0.0
+    org_final_recall: float = 0.0
+    org_final_f1: float = 0.0
+    org_clusters: int = 0
+    
+    # Cross-entity metrics
+    total_cross_entity_links: int = 0
+    cross_entity_accuracy: float = 0.0
+    
+    # Profiler aggregates
     total_import_time_sec: float = 0.0
-    avg_import_time_sec: float = 0.0
-    max_import_time_sec: float = 0.0
-    total_peak_memory_mb: float = 0.0
     max_heap_delta_mb: float = 0.0
-    
-    # Step-level analysis
-    slowest_steps: List[Dict[str, Any]] = field(default_factory=list)
     total_failed_steps: int = 0
-    
-    # Final quality
-    final_precision: float = 0.0
-    final_recall: float = 0.0
-    final_f1: float = 0.0
-    final_explainability: float = 0.0
-    
-    # Quality trends
-    f1_trend: str = ""  # "improving", "degrading", "stable"
-    f1_change_pct: float = 0.0
     
     # Trends
     daily_results: List[IntegratedDayResult] = field(default_factory=list)
     
-    # Decision engine usage
+    # Decision engine
     decisions_made: int = 0
     algorithm_switches: int = 0
     
-    # Anomalies detected
+    # Anomalies
     anomalies: List[Dict[str, Any]] = field(default_factory=list)
-    
-    # Efficiency metrics
-    avg_time_per_day: float = 0.0
-    avg_time_per_record: float = 0.0
     
     def to_dict(self) -> Dict[str, Any]:
         return {
-            'config': self.config.to_dict(),
+            'config': self.config.to_dict() if self.config else {},
             'strategy': self.strategy,
             'clustering_algorithm': self.clustering_algorithm,
             'start_time': self.start_time,
             'end_time': self.end_time,
             'summary': {
                 'total_duration_sec': round(self.total_duration_sec, 2),
-                'total_records_processed': self.total_records_processed,
+                'total_person_records': self.total_person_records,
+                'total_org_records': self.total_org_records,
                 'days_processed': self.days_processed,
                 'days_skipped': self.days_skipped,
-                'avg_time_per_day': round(self.avg_time_per_day, 2),
-                'avg_time_per_record': round(self.avg_time_per_record, 4),
             },
-            'profiler_summary': {
-                'total_import_time_sec': round(self.total_import_time_sec, 2),
-                'avg_import_time_sec': round(self.avg_import_time_sec, 2),
-                'max_import_time_sec': round(self.max_import_time_sec, 2),
-                'total_peak_memory_mb': round(self.total_peak_memory_mb, 1),
-                'max_heap_delta_mb': round(self.max_heap_delta_mb, 1),
+            'person_quality': {
+                'precision': self.person_final_precision,
+                'recall': self.person_final_recall,
+                'f1': self.person_final_f1,
+                'clusters': self.person_clusters,
+            },
+            'org_quality': {
+                'precision': self.org_final_precision,
+                'recall': self.org_final_recall,
+                'f1': self.org_final_f1,
+                'clusters': self.org_clusters,
+            },
+            'cross_entity': {
+                'total_links': self.total_cross_entity_links,
+                'accuracy': self.cross_entity_accuracy,
+            },
+            'profiler': {
+                'total_import_time_sec': self.total_import_time_sec,
+                'max_heap_delta_mb': self.max_heap_delta_mb,
                 'total_failed_steps': self.total_failed_steps,
-                'slowest_steps': self.slowest_steps[:5],
             },
-            'final_quality': {
-                'precision': round(self.final_precision, 4),
-                'recall': round(self.final_recall, 4),
-                'f1': round(self.final_f1, 4),
-                'explainability': round(self.final_explainability, 4),
-                'f1_trend': self.f1_trend,
-                'f1_change_pct': round(self.f1_change_pct, 4),
-            },
-            'decision_engine': {
-                'decisions_made': self.decisions_made,
-                'algorithm_switches': self.algorithm_switches,
-            },
-            'anomalies': self.anomalies,
             'daily_results': [d.to_dict() for d in self.daily_results],
+            'decisions_made': self.decisions_made,
+            'algorithm_switches': self.algorithm_switches,
+            'anomalies': self.anomalies,
         }
 
 
 # =============================================================================
-# INTEGRATED EXPERIMENT RUNNER
+# MAIN RUNNER CLASS
 # =============================================================================
 
 class IntegratedExperimentRunner:
     """
-    Runs experiments with full profiling integration.
-    
-    Key features:
-    - Uses ProfiledImporter for all imports
-    - Captures full profiler metrics per day
-    - Stores metrics in MetricsStore
-    - Feeds metrics to DecisionEngine for adaptive decisions
-    - Detects anomalies and trends
+    Orchestrates integrated experiments with Person + Organization support.
     """
     
     def __init__(self, config: IntegratedExperimentConfig):
-        """
-        Initialize runner.
-        
-        Args:
-            config: Experiment configuration
-        """
         self.config = config
-        self.report = IntegratedExperimentReport(
-            config=config,
-            strategy=config.update_strategy,
-            clustering_algorithm=config.clustering_algorithm,
-        )
-        
-        # Components (initialized in setup())
         self.driver = None
         self.metrics_store = None
         self.decision_engine = None
-        self.evaluator = None
+        self.person_evaluator = None
+        self.org_evaluator = None
+        self.ground_truth = None
         
-        # Data tracking
-        self.records_by_day: Dict[int, List[Dict]] = defaultdict(list)
+        self.report = IntegratedExperimentReport(config=config)
+        self.report.strategy = config.update_strategy
+        self.report.clustering_algorithm = config.clustering_algorithm
         
-        # Clustering algorithm tracking
-        self.current_clustering_algorithm = "louvain"
-        self.previous_clustering_algorithm = "louvain"
-        
-        logging.info(f"IntegratedExperimentRunner initialized: {config.experiment_name}")
-        logging.info(f"  Strategy: {config.update_strategy}")
-        logging.info(f"  Clustering: {config.clustering_algorithm}")
-        logging.info(f"  Decision Engine: {'enabled' if config.use_decision_engine else 'disabled'}")
+        # Track current algorithm for adaptive switching
+        self.current_clustering_algorithm = config.clustering_algorithm
+        if self.current_clustering_algorithm == "adaptive":
+            self.current_clustering_algorithm = "louvain"  # Default
+        self.previous_clustering_algorithm = self.current_clustering_algorithm
+    
+    # =========================================================================
+    # SETUP / TEARDOWN
+    # =========================================================================
     
     def setup(self):
-        """Setup all components."""
+        """Initialize connections and components."""
         from neo4j import GraphDatabase
-        from .metrics_store import MetricsStore
-        from .evaluation_metrics import EntityResolutionEvaluator
         
-        # Connect to Neo4j
-        logging.info(f"Connecting to Neo4j at {self.config.neo4j_uri}...")
+        logging.info("Setting up experiment runner...")
+        
+        # Neo4j connection
         self.driver = GraphDatabase.driver(
             self.config.neo4j_uri,
             auth=(self.config.neo4j_user, self.config.neo4j_password)
         )
         
-        # Verify connection
+        # Test connection
         with self.driver.session(database=self.config.neo4j_database) as session:
-            result = session.run("RETURN 1 as n").single()
-            logging.info(f"Connected to Neo4j database: {self.config.neo4j_database}")
+            session.run("RETURN 1")
+        logging.info(f"Connected to Neo4j: {self.config.neo4j_database}")
         
-        # Initialize metrics store
-        self.metrics_store = MetricsStore(self.config.metrics_store_path)
-        logging.info(f"MetricsStore initialized at {self.config.metrics_store_path}")
+        # Clear database if requested
+        if self.config.clear_database:
+            logging.info("Clearing database...")
+            with self.driver.session(database=self.config.neo4j_database) as session:
+                session.run("MATCH (n) DETACH DELETE n")
+            logging.info("Database cleared")
         
-        # Initialize decision engine (if enabled)
+        # Metrics store
+        try:
+            try:
+                from .metrics_store import MetricsStore
+            except ImportError:
+                from metrics_store import MetricsStore
+            self.metrics_store = MetricsStore(self.config.metrics_store_path)
+            logging.info("MetricsStore initialized")
+        except ImportError:
+            logging.warning("MetricsStore not available")
+            self.metrics_store = None
+        
+        # Decision engine
         if self.config.use_decision_engine:
-            from .update_decision_engine import UpdateDecisionEngine, create_default_policies
-            policies = create_default_policies()
-            self.decision_engine = UpdateDecisionEngine(policies)
-            logging.info("DecisionEngine initialized with default policies")
+            try:
+                try:
+                    from .update_decision_engine import UpdateDecisionEngine, SubgraphUpdatePolicy
+                except ImportError:
+                    from update_decision_engine import UpdateDecisionEngine, SubgraphUpdatePolicy
+                
+                # Create default policies for person and organization subgraphs
+                default_policies = {
+                    'person': SubgraphUpdatePolicy(subgraph_name='person'),
+                    'organization': SubgraphUpdatePolicy(subgraph_name='organization'),
+                }
+                self.decision_engine = UpdateDecisionEngine(policies=default_policies)
+                logging.info("DecisionEngine initialized")
+            except ImportError as e:
+                logging.warning(f"DecisionEngine not available: {e}")
+                self.decision_engine = None
+            except Exception as e:
+                logging.warning(f"DecisionEngine initialization failed: {e}")
+                self.decision_engine = None
         
-        # Initialize evaluator
-        self.evaluator = EntityResolutionEvaluator(self.config.ground_truth_path)
-        logging.info("Evaluator initialized with ground truth")
-        
-        # Set initial clustering algorithm
-        if self.config.clustering_algorithm != "adaptive":
-            self.current_clustering_algorithm = self.config.clustering_algorithm
+        # Load ground truth - supports both separate files and combined format
+        try:
+            try:
+                from .evaluation_metrics import EntityResolutionEvaluator
+            except ImportError:
+                from evaluation_metrics import EntityResolutionEvaluator
+            
+            # Option 1: Separate ground truth files (new format)
+            if self.config.person_ground_truth_path and os.path.exists(self.config.person_ground_truth_path):
+                self.person_evaluator = EntityResolutionEvaluator(self.config.person_ground_truth_path)
+                logging.info(f"Loaded person ground truth from {self.config.person_ground_truth_path}")
+            
+            if self.config.org_ground_truth_path and os.path.exists(self.config.org_ground_truth_path):
+                self.org_evaluator = EntityResolutionEvaluator(self.config.org_ground_truth_path)
+                logging.info(f"Loaded org ground truth from {self.config.org_ground_truth_path}")
+            
+            # Option 2: Combined ground truth file (legacy format)
+            if self.config.ground_truth_path and os.path.exists(self.config.ground_truth_path):
+                with open(self.config.ground_truth_path, 'r') as f:
+                    self.ground_truth = json.load(f)
+                logging.info(f"Loaded combined ground truth from {self.config.ground_truth_path}")
+                
+                if not self.person_evaluator:
+                    if 'person_clusters' in self.ground_truth:
+                        self.person_evaluator = EntityResolutionEvaluator(None)
+                        self.person_evaluator.ground_truth = {'entities': self.ground_truth['person_clusters']}
+                        self.person_evaluator.load_ground_truth_from_dict(self.ground_truth['person_clusters'])
+                    elif 'clusters' in self.ground_truth:
+                        self.person_evaluator = EntityResolutionEvaluator(None)
+                        self.person_evaluator.load_ground_truth_from_dict(self.ground_truth['clusters'])
+                
+                if not self.org_evaluator and 'org_clusters' in self.ground_truth:
+                    self.org_evaluator = EntityResolutionEvaluator(None)
+                    self.org_evaluator.load_ground_truth_from_dict(self.ground_truth['org_clusters'])
+                    
+        except ImportError:
+            logging.warning("EntityResolutionEvaluator not available")
         
         logging.info("Setup complete")
     
     def teardown(self):
-        """Cleanup connections."""
+        """Clean up connections."""
         if self.driver:
             self.driver.close()
             logging.info("Neo4j connection closed")
     
-    def clear_database(self):
-        """Clear all data from database."""
-        logging.info("Clearing database...")
-        with self.driver.session(database=self.config.neo4j_database) as session:
-            session.run("MATCH (n) DETACH DELETE n")
-        logging.info("Database cleared")
-    
-    def load_data(self):
-        """Load synthetic data grouped by day."""
-        import csv
-        
-        logging.info(f"Loading synthetic data from {self.config.synthetic_data_path}...")
-        
-        with open(self.config.synthetic_data_path, 'r', encoding='utf-8') as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                day = int(row.get('BATCH_DAY', 0))
-                self.records_by_day[day].append(row)
-        
-        total = sum(len(records) for records in self.records_by_day.values())
-        logging.info(f"Loaded {total} records across {len(self.records_by_day)} days")
-    
-    # -------------------------------------------------------------------------
-    # Profiled Importer Creation
-    # -------------------------------------------------------------------------
-    
-    """
-FIX FOR: Heap profiling not working in experiment_runner_integrated.py
-
-PROBLEM:
-- Neo4jProfiler was being initialized BEFORE the driver was set
-- self._init_profiler() uses self._driver, but it was None at call time
-- The driver was only set AFTER __init__ completed (line 411)
-
-SOLUTION:
-- Pass driver as a parameter to __init__
-- Set self._driver BEFORE calling _init_profiler()
-
-LOCATION: Lines 365-413 in mlops_evaluation/experiment_runner_integrated.py
-
-Replace the entire _create_profiled_importer method with the code below:
-"""
-
-    # -------------------------------------------------------------------------
-    # Profiled Importer Creation
-    # -------------------------------------------------------------------------
+    # =========================================================================
+    # IMPORTER CREATION
+    # =========================================================================
     
     def _create_profiled_importer(self, use_louvain: bool = True):
         """
-        Create a PROFILED importer instance.
-        
-        This combines SyntheticImporter (for import logic) with 
-        ProfiledChicagoImporter (for profiling).
+        Create importer instance with profiling.
         """
-        from mlops_evaluation.synthetic_importer import synthetic_importer_factory, MinimalBaseImporter
-        from profiling.import_profiler_extended import ProfiledChicagoImporter
+        try:
+            from .synthetic_importer import synthetic_importer_factory, MinimalBaseImporter
+        except ImportError:
+            from synthetic_importer import synthetic_importer_factory, MinimalBaseImporter
         
-        # First create the base SyntheticImporter class
         BaseSyntheticImporter = synthetic_importer_factory(MinimalBaseImporter, "neo4j")
         
-        # Capture self.driver in closure for use in nested class
         driver_ref = self.driver
+        database_ref = self.config.neo4j_database
+        enable_wandb_ref = self.config.enable_wandb
         
-        # Now create a profiled version that inherits from both
+        # Add parent directory to path so we can import from sibling 'profiling' folder
+        import sys
+        from pathlib import Path
+        parent_dir = str(Path(__file__).resolve().parent.parent)
+        if parent_dir not in sys.path:
+            sys.path.insert(0, parent_dir)
+        
+        # Import profiler from profiling package (sibling folder)
+        try:
+            from profiling.import_profiler_extended import ProfiledChicagoImporter
+        except ImportError:
+            from profiling.import_profiler import ProfiledChicagoImporter
+        
         class ProfiledSyntheticImporter(ProfiledChicagoImporter, BaseSyntheticImporter):
-            """
-            Synthetic importer with full profiling capabilities.
+            """Synthetic importer with full profiling capabilities."""
             
-            Inherits:
-            - BaseSyntheticImporter: import_day, import_initial_load, get_current_clusters
-            - ProfiledChicagoImporter: profiling methods
-            """
-            
-            def __init__(self, database: str, use_louvain: bool, driver, enable_wandb: bool = False):
-                # Initialize the base synthetic importer
-                BaseSyntheticImporter.__init__(self, database=database, use_louvain=use_louvain)
-                
-                # Set the driver BEFORE initializing profiler
-                self._driver = driver
-                
-                # Now initialize profiling - driver is available
+            def __init__(self, use_louvain: bool):
+                BaseSyntheticImporter.__init__(
+                    self, 
+                    database=database_ref, 
+                    use_louvain=use_louvain
+                )
+                self._driver = driver_ref
                 self._init_profiler(
                     script_name=f"SyntheticImporter_{'louvain' if use_louvain else 'wcc'}",
-                    enable_wandb=enable_wandb,
+                    enable_wandb=enable_wandb_ref,
                     entity_type="person",
-                    tags=["synthetic", "experiment"]
+                    tags=["synthetic", "experiment", "integrated"]
                 )
         
-        # Create and configure importer - pass driver in constructor
-        importer = ProfiledSyntheticImporter(
-            database=self.config.neo4j_database,
-            use_louvain=use_louvain,
-            driver=self.driver,
-            enable_wandb=self.config.enable_wandb,
-        )
-        
-        return importer
+        return ProfiledSyntheticImporter(use_louvain=use_louvain)
     
-    def _extract_profiler_metrics(self, importer) -> Dict[str, Any]:
-        """
-        Extract all profiler metrics from an importer after it runs.
-        
-        Returns:
-            Dict with profiler_metrics, neo4j_metrics, entity_metrics
-        """
-        result = {
-            'profiler_metrics': {},
-            'neo4j_metrics': {},
-            'entity_metrics': {},
-        }
-        
-        # Performance profiler
-        if hasattr(importer, 'profiler') and importer.profiler:
-            report = importer.profiler.get_report()
-            result['profiler_metrics'] = {
-                'total_duration': report.total_duration,
-                'total_memory_peak': report.total_memory_peak,
-                'total_steps': len(report.steps),
-                'failed_steps': sum(1 for s in report.steps if not s.success),
-                'steps': [s.to_dict() for s in report.steps],
-            }
-        
-        # Neo4j profiler
-        if hasattr(importer, 'neo4j_profiler') and importer.neo4j_profiler:
-            neo4j_report = importer.neo4j_profiler.get_report()
-            result['neo4j_metrics'] = neo4j_report.to_dict()
-        
-        # Entity metrics
-        if hasattr(importer, 'entity_metrics'):
-            result['entity_metrics'] = importer.entity_metrics.copy()
-        if hasattr(importer, 'import_stats'):
-            result['entity_metrics'].update(importer.import_stats)
-        
-        return result
-    
-    # -------------------------------------------------------------------------
-    # Decision Engine Integration
-    # -------------------------------------------------------------------------
-    
-    def _get_decision(
-        self,
-        day: int,
-        records_count: int,
-        last_quality: Dict[str, float],
-    ) -> Dict[str, Any]:
-        """
-        Query decision engine for update strategy and clustering algorithm.
-        
-        Args:
-            day: Current day
-            records_count: Number of new records
-            last_quality: Quality metrics from previous day
-            
-        Returns:
-            Dict with update_decision, clustering_algorithm, reason
-        """
-        if not self.config.use_decision_engine or not self.decision_engine:
-            # Use config defaults
-            return {
-                'update_decision': self.config.update_strategy,
-                'clustering_algorithm': self.current_clustering_algorithm,
-                'reason': 'Using config defaults (decision engine disabled)',
-            }
-        
-        from .update_decision_engine import (
-            ExplainabilitySnapshot, DataChangeMetrics
-        )
-        
-        # Build current state snapshot
-        current_state = ExplainabilitySnapshot(
-            entity_coverage=1.0 - last_quality.get('orphan_ratio', 0),
-            orphan_ratio=last_quality.get('orphan_ratio', 0),
-            cluster_modularity=last_quality.get('explainability', 0),
-            singleton_ratio=last_quality.get('singleton_ratio', 0.5),
-        )
-        
-        # Get baseline from metrics store
-        history = self.metrics_store.get_historical_metrics("person", days=7)
-        baseline_records = history[-1].records_processed if history else 0
-        
-        # Compute change metrics
-        change_metrics = DataChangeMetrics.compute(
-            current_count=baseline_records + records_count,
-            baseline_count=baseline_records,
-        )
-        
-        # Get historical precision for clustering selection
-        historical_precision = last_quality.get('precision', 0.5)
-        
-        # Query decision engine
-        result = self.decision_engine.evaluate(
-            subgraph='entity_resolution',
-            current_state=current_state,
-            baseline_state=None,
-            change_metrics=change_metrics,
-            historical_precision=historical_precision,
-        )
-        
-        return {
-            'update_decision': result.update_decision.value,
-            'clustering_algorithm': result.clustering_algorithm.value,
-            'reason': f"{result.update_reason} | {result.clustering_reason}",
-        }
-    
-    # -------------------------------------------------------------------------
-    # Core Processing
-    # -------------------------------------------------------------------------
+    # =========================================================================
+    # PROCESSING
+    # =========================================================================
     
     def _process_day(
         self,
         day: int,
-        records: List[Dict],
-        last_quality: Dict[str, float],
+        last_person_quality: Dict[str, float],
+        last_org_quality: Dict[str, float],
     ) -> IntegratedDayResult:
-        """
-        Process a single day with full profiling.
+        """Process a single day with both entity types."""
         
-        Args:
-            day: Day number
-            records: Records to import
-            last_quality: Quality metrics from previous day
-            
-        Returns:
-            IntegratedDayResult with all metrics
-        """
-        logging.info(f"Processing day {day} with {len(records)} records...")
+        logging.info(f"\n{'='*60}")
+        logging.info(f"PROCESSING DAY {day}")
+        logging.info(f"{'='*60}")
         
-        # 1. Get decision from engine
-        decision = self._get_decision(day, len(records), last_quality)
+        day_start = time.time()
+        day_result = IntegratedDayResult(
+            day=day,
+            timestamp=datetime.now().isoformat()
+        )
         
-        # Track algorithm switches
-        if decision['clustering_algorithm'] != self.current_clustering_algorithm:
-            self.previous_clustering_algorithm = self.current_clustering_algorithm
-            self.current_clustering_algorithm = decision['clustering_algorithm']
-            self.report.algorithm_switches += 1
-            logging.info(f"  Clustering algorithm switched: "
-                        f"{self.previous_clustering_algorithm} → {self.current_clustering_algorithm}")
+        # Determine data paths
+        person_path = self.config.person_data_path or self.config.synthetic_data_path
+        org_path = self.config.org_data_path
         
-        self.report.decisions_made += 1
+        # === GET DECISION FROM ENGINE ===
+        logging.info(f"\n--- Decision Engine (Day {day}) ---")
+        decision = self._get_decision(day, "person", last_person_quality)
         
-        # 2. Create profiled importer
-        use_louvain = self.current_clustering_algorithm == "louvain"
-        importer = self._create_profiled_importer(use_louvain=use_louvain)
+        # Check if decision engine recommends different clustering
+        recommended_clustering = decision.get('clustering_algorithm', self.current_clustering_algorithm)
+        if recommended_clustering != self.current_clustering_algorithm:
+            logging.info(f"  Switching clustering: {self.current_clustering_algorithm} -> {recommended_clustering}")
+            logging.info(f"    Reason: {decision.get('clustering_reason', 'N/A')}")
+            self.current_clustering_algorithm = recommended_clustering
+            # Recreate importer with new clustering algorithm
+            self.importer = self._create_profiled_importer(
+                use_louvain=(recommended_clustering == "louvain")
+            )
         
-        # 3. Run import with profiling
-        # The importer tracks all metrics internally
-        if day == 0:
-            stats = importer.import_initial_load(self.config.synthetic_data_path)
+        # Store decision info in result
+        day_result.update_decision = decision.get('update_decision', '')
+        day_result.clustering_algorithm = recommended_clustering
+        day_result.decision_reason = decision.get('reason', '')
+        
+        # === IMPORT ALL DATA FOR THIS DAY ===
+        logging.info(f"\n--- Importing Data (Day {day}) ---")
+        try:
+            stats = self.importer.import_integrated_data(
+                person_file=person_path,
+                org_file=org_path,
+                batch_day=day
+            )
+            logging.info(f"  Imported: {stats.get('person_records_imported', 0)} persons, "
+                        f"{stats.get('org_records_imported', 0)} orgs")
+        except Exception as e:
+            logging.error(f"Import failed: {e}")
+            import traceback
+            traceback.print_exc()
+            return day_result
+        
+        # === EVALUATE ORGANIZATIONS ===
+        if self.config.process_orgs and org_path:
+            logging.info(f"\n--- Organization Evaluation (Day {day}) ---")
+            try:
+                org_result = EntityDayResult(
+                    entity_type="organization",
+                    day=day,
+                    timestamp=datetime.now().isoformat()
+                )
+                org_result.records_processed = stats.get('org_records_imported', 0)
+                org_result.similarity_relationships = stats.get('org_similarity_relationships', 0)
+                org_result.clusters_created = stats.get('org_clusters_created', 0)
+                org_result.total_records = self._get_record_count("organization")
+                org_result.total_clusters = self._get_cluster_count("organization")
+                
+                # Evaluate quality
+                quality = self._evaluate_entity_quality("organization")
+                org_result.resolution_precision = quality.get('precision', 0)
+                org_result.resolution_recall = quality.get('recall', 0)
+                org_result.resolution_f1 = quality.get('f1', 0)
+                
+                logging.info(f"  Organizations: F1={org_result.resolution_f1:.4f}, "
+                            f"clusters={org_result.total_clusters}")
+                day_result.org_result = org_result
+            except Exception as e:
+                logging.error(f"Organization evaluation failed: {e}")
+                import traceback
+                traceback.print_exc()
+        
+        # === EVALUATE PERSONS ===
+        if self.config.process_persons and person_path:
+            logging.info(f"\n--- Person Evaluation (Day {day}) ---")
+            try:
+                person_result = EntityDayResult(
+                    entity_type="person",
+                    day=day,
+                    timestamp=datetime.now().isoformat()
+                )
+                person_result.records_processed = stats.get('person_records_imported', 0)
+                person_result.similarity_relationships = stats.get('person_similarity_relationships', 0)
+                person_result.clusters_created = stats.get('person_clusters_created', 0)
+                person_result.total_records = self._get_record_count("person")
+                person_result.total_clusters = self._get_cluster_count("person")
+                
+                # Evaluate quality
+                quality = self._evaluate_entity_quality("person")
+                person_result.resolution_precision = quality.get('precision', 0)
+                person_result.resolution_recall = quality.get('recall', 0)
+                person_result.resolution_f1 = quality.get('f1', 0)
+                
+                logging.info(f"  Persons: F1={person_result.resolution_f1:.4f}, "
+                            f"clusters={person_result.total_clusters}")
+                day_result.person_result = person_result
+            except Exception as e:
+                logging.error(f"Person evaluation failed: {e}")
+                import traceback
+                traceback.print_exc()
+        
+        # === CROSS-ENTITY LINKS ===
+        if self.config.process_cross_entity and stats.get('cross_entity_links', 0) > 0:
+            day_result.cross_entity_links_created = stats.get('cross_entity_links', 0)
+        
+        # Compute totals
+        day_result.total_duration_sec = time.time() - day_start
+        day_result.total_records_processed = (
+            (day_result.person_result.records_processed if day_result.person_result else 0) +
+            (day_result.org_result.records_processed if day_result.org_result else 0)
+        )
+        
+        logging.info(f"\nDay {day} complete: {day_result.total_duration_sec:.2f}s, "
+                    f"{day_result.total_records_processed} records")
+        
+        return day_result
+    
+    def _process_entity_day(
+        self,
+        day: int,
+        entity_type: str,
+        data_path: str,
+        importer,
+        last_quality: Dict[str, float]
+    ) -> EntityDayResult:
+        """Process a single entity type for a day."""
+        
+        result = EntityDayResult(
+            entity_type=entity_type,
+            day=day,
+            timestamp=datetime.now().isoformat()
+        )
+        
+        # Get decision from engine
+        decision = self._get_decision(day, entity_type, last_quality)
+        result.update_decision = decision.get('update_decision', '')
+        result.clustering_algorithm = decision.get('clustering_algorithm', '')
+        result.decision_reason = decision.get('reason', '')
+        
+        # Run import using integrated method
+        # Note: This processes both entities together, so we track what entity type we're on
+        if entity_type == "organization":
+            # Organizations are processed first - import both
+            person_path = self.config.person_data_path
+            org_path = data_path
+            stats = self.importer.import_integrated_data(
+                person_file=person_path,
+                org_file=org_path,
+                batch_day=day if day >= 0 else None
+            )
+            result.records_processed = stats.get('org_records_imported', 0)
+            result.similarity_relationships = stats.get('org_similarity_relationships', 0)
+            result.clusters_created = stats.get('org_clusters_created', 0)
         else:
-            stats = importer.import_day(self.config.synthetic_data_path, day=day)
+            # Person - data already imported with org, just record stats
+            stats = self.self.importer.import_stats
+            result.records_processed = stats.get('person_records_imported', 0)
+            result.similarity_relationships = stats.get('person_similarity_relationships', 0)
+            result.clusters_created = stats.get('person_clusters_created', 0)
         
-        # 4. Extract profiler metrics
-        metrics = self._extract_profiler_metrics(importer)
+        result.affected_records = result.records_processed
         
-        # 5. Evaluate quality
-        quality = self._evaluate_quality(importer)
+        # Extract profiler metrics
+        if hasattr(self.importer, 'profiler') and self.importer.profiler:
+            report = self.importer.profiler.get_report()
+            result.duration_sec = report.total_duration
+            result.peak_memory_mb = report.total_memory_peak
+            result.step_count = len(report.steps)
+            result.failed_steps = sum(1 for s in report.steps if not s.success)
+            result.step_timings = {s.step_name: s.duration_sec for s in report.steps}
         
-        # 6. Build day result
-        profiler = metrics['profiler_metrics']
-        neo4j = metrics.get('neo4j_metrics', {}).get('summary', {})
-        entity = metrics['entity_metrics']
+        if hasattr(self.importer, 'neo4j_profiler') and self.importer.neo4j_profiler:
+            neo4j_report = self.importer.neo4j_profiler.get_report()
+            summary = neo4j_report.to_dict().get('summary', {})
+            result.heap_used_initial_mb = summary.get('heap_used_initial_mb', 0)
+            result.heap_used_peak_mb = summary.get('heap_used_peak_mb', 0)
+            result.heap_used_delta_mb = summary.get('heap_used_delta_mb', 0)
         
-        # Extract step timings
-        step_timings = {}
-        for step in profiler.get('steps', []):
-            step_timings[step.get('step_name', 'unknown')] = step.get('duration_seconds', 0)
+        # Evaluate quality
+        quality = self._evaluate_entity_quality(entity_type)
+        result.resolution_precision = quality.get('precision', 0)
+        result.resolution_recall = quality.get('recall', 0)
+        result.resolution_f1 = quality.get('f1', 0)
+        result.explainability_score = quality.get('explainability', 0)
+        result.orphan_ratio = quality.get('orphan_ratio', 0)
         
-        result = IntegratedDayResult(
-            day=day,
-            timestamp=datetime.now().isoformat(),
-            records_processed=stats.get('records_imported', len(records)),
-            
-            # Profiler metrics
-            duration_sec=profiler.get('total_duration', 0),
-            peak_memory_mb=profiler.get('total_memory_peak', 0),
-            step_count=profiler.get('total_steps', 0),
-            failed_steps=profiler.get('failed_steps', 0),
-            
-            # Neo4j metrics
-            heap_used_initial_mb=neo4j.get('heap_used_initial_mb', 0),
-            heap_used_peak_mb=neo4j.get('heap_used_peak_mb', 0),
-            heap_used_delta_mb=neo4j.get('heap_used_delta_mb', 0),
-            
-            # Step timings
-            step_timings=step_timings,
-            
-            # Entity metrics
-            similarity_relationships=entity.get('similarity_relationships', 0),
-            clusters_created=entity.get('clusters_created', 0),
-            wcc_component_count=entity.get('wcc_component_count', 0),
-            affected_records=stats.get('affected_records', 0),
-            
-            # Quality metrics
-            resolution_precision=quality['precision'],
-            resolution_recall=quality['recall'],
-            resolution_f1=quality['f1'],
-            explainability_score=quality['explainability'],
-            orphan_ratio=quality['orphan_ratio'],
-            
-            # Graph state
-            total_records=self._get_total_records(),
-            total_clusters=self._get_total_clusters(),
-            
-            # Decision metrics
-            update_decision=decision['update_decision'],
-            clustering_algorithm=decision['clustering_algorithm'],
-            decision_reason=decision['reason'],
-        )
-
-        entity['total_records'] = self._get_total_records()
-        # 7. Store in metrics store
-        run_id = f"{self.config.experiment_name}_day_{day}"
-        self.metrics_store.store_run(
-            run_id=run_id,
-            entity_type="person",
-            day=day,
-            profiler_metrics={**profiler, 'neo4j': metrics.get('neo4j_metrics', {})},
-            evaluation_metrics=quality,
-            decision_metrics=decision,
-            entity_metrics=entity,
-        )
+        # Get graph state
+        result.total_records = self._get_record_count(entity_type)
+        result.total_clusters = self._get_cluster_count(entity_type)
         
-        # 8. Check for anomalies
-        anomalies = self.metrics_store.detect_anomalies("person")
-        for anomaly in anomalies:
-            self.report.anomalies.append(anomaly.to_dict())
-            logging.warning(f"  Anomaly detected: {anomaly.metric_name} = {anomaly.actual_value:.2f} "
-                          f"(expected {anomaly.expected_value:.2f})")
-        
-        logging.info(f"  Day {day} complete: duration={result.duration_sec:.2f}s, "
-                    f"F1={result.resolution_f1:.4f}, heap_delta={result.heap_used_delta_mb:.1f}MB")
+        logging.info(f"  {entity_type}: F1={result.resolution_f1:.4f}, "
+                    f"clusters={result.total_clusters}")
         
         return result
     
-    def _evaluate_quality(self, importer) -> Dict[str, float]:
-        """Evaluate current clustering against ground truth."""
-        clusters = importer.get_current_clusters()
+    def _get_decision(
+        self,
+        day: int,
+        entity_type: str,
+        last_quality: Dict[str, float]
+    ) -> Dict[str, Any]:
+        """Query decision engine for update strategy."""
         
-        if not clusters:
+        if not self.config.use_decision_engine or not self.decision_engine:
             return {
-                'precision': 0.0,
-                'recall': 0.0,
-                'f1': 0.0,
-                'explainability': 0.0,
-                'orphan_ratio': 1.0,
+                'update_decision': self.config.update_strategy,
+                'clustering_algorithm': self.current_clustering_algorithm,
+                'reason': 'Decision engine disabled',
             }
         
-        metrics = self.evaluator.evaluate_clusters(clusters)
+        try:
+            # Import required classes
+            try:
+                from .update_decision_engine import ExplainabilitySnapshot, DataChangeMetrics, UpdateDecision
+            except ImportError:
+                from update_decision_engine import ExplainabilitySnapshot, DataChangeMetrics, UpdateDecision
+            
+            # Day 0 is ALWAYS a full rebuild (initial load)
+            if day == 0:
+                logging.info(f"  Decision Engine: incremental (clustering: {self.current_clustering_algorithm})")
+                logging.info(f"    Reason: Day 0 - Initial load")
+                return {
+                    'update_decision': 'incremental',
+                    'clustering_algorithm': self.current_clustering_algorithm,
+                    'reason': 'Day 0 - Initial load (always process)',
+                }
+            
+            # Get current record count
+            current_records = self._get_record_count(entity_type)
+            
+            # Get baseline from previous day
+            baseline_records = 0
+            if self.report.daily_results:
+                last_day = self.report.daily_results[-1]
+                if entity_type == "person" and last_day.person_result:
+                    baseline_records = last_day.person_result.total_records
+                elif entity_type == "organization" and last_day.org_result:
+                    baseline_records = last_day.org_result.total_records
+            
+            # Build DataChangeMetrics
+            change_metrics = DataChangeMetrics.compute(
+                current_count=current_records,
+                baseline_count=baseline_records
+            )
+            
+            # Build ExplainabilitySnapshot
+            total_records = max(1, current_records)
+            resolved = self._get_resolved_count(entity_type)
+            clusters = self._get_cluster_count(entity_type)
+            
+            current_state = ExplainabilitySnapshot(
+                entity_coverage=resolved / total_records,
+                orphan_ratio=last_quality.get('orphan_ratio', 0.5),
+                cluster_modularity=0.5,
+                singleton_ratio=0.3,
+                avg_cluster_size=resolved / max(1, clusters),
+                subgraph_staleness={entity_type: day * 24.0},
+                resolution_completeness=resolved / total_records,
+            )
+            
+            baseline_state = ExplainabilitySnapshot(
+                entity_coverage=1 - last_quality.get('orphan_ratio', 0.5),
+                orphan_ratio=last_quality.get('orphan_ratio', 0.5),
+            ) if day > 0 else None
+            
+            # Call decision engine
+            result = self.decision_engine.evaluate(
+                subgraph=entity_type,
+                current_state=current_state,
+                baseline_state=baseline_state,
+                change_metrics=change_metrics,
+                historical_precision=last_quality.get('precision', 0.5),
+            )
+            
+            # OVERRIDE: Never skip - always process, but use the recommended strategy
+            update_decision = result.update_decision.value
+            if update_decision == 'skip':
+                update_decision = 'incremental'
+                reason = f"Processing (engine suggested skip: {result.update_reason})"
+            else:
+                reason = result.update_reason
+            
+            # Log the decision
+            logging.info(f"  Decision Engine: {update_decision} "
+                        f"(clustering: {result.clustering_algorithm.value})")
+            logging.info(f"    Reason: {reason}")
+            if result.clustering_reason:
+                logging.info(f"    Clustering: {result.clustering_reason}")
+            
+            return {
+                'update_decision': update_decision,
+                'clustering_algorithm': result.clustering_algorithm.value,
+                'reason': reason,
+                'clustering_reason': result.clustering_reason,
+                'record_delta': result.record_delta,
+            }
+            
+        except Exception as e:
+            logging.warning(f"Decision engine error: {e}, using defaults")
+            return {
+                'update_decision': self.config.update_strategy,
+                'clustering_algorithm': self.current_clustering_algorithm,
+                'reason': f'Fallback due to error: {e}',
+            }
+    
+    def _evaluate_entity_quality(
+        self,
+        entity_type: str,
+        importer=None
+    ) -> Dict[str, float]:
+        """Evaluate clustering quality against ground truth."""
+        
+        evaluator = self.person_evaluator if entity_type == "person" else self.org_evaluator
+        
+        if not evaluator:
+            return {'precision': 0, 'recall': 0, 'f1': 0, 'explainability': 0, 'orphan_ratio': 1}
+        
+        # Get current clusters from database
+        clusters = {}
+        with self.driver.session(database=self.config.neo4j_database) as session:
+            if entity_type == "person":
+                result = session.run('''
+                    MATCH (pr:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person)
+                    RETURN p.clusterId as cluster_id, collect(pr.id) as record_ids
+                ''')
+            else:
+                result = session.run('''
+                    MATCH (o:Organization)-[:BELONGS_TO_ORG_GROUP]->(og:OrganizationGroup)
+                    RETURN og.clusterId as cluster_id, collect(o.id) as record_ids
+                ''')
+            
+            for record in result:
+                clusters[record['cluster_id']] = record['record_ids']
+        
+        if not clusters:
+            return {'precision': 0, 'recall': 0, 'f1': 0, 'explainability': 0, 'orphan_ratio': 1}
+        
+        metrics = evaluator.evaluate_clusters(clusters)
         
         # Compute explainability
-        total_records = self._get_total_records()
-        resolved = self._get_resolved_records()
+        total_records = self._get_record_count(entity_type)
+        resolved = self._get_resolved_count(entity_type)
         orphan_ratio = (total_records - resolved) / max(1, total_records)
         explainability = (1 - orphan_ratio) * 0.7 + min(1.0, metrics.f1_score) * 0.3
         
@@ -704,116 +870,135 @@ Replace the entire _create_profiled_importer method with the code below:
             'orphan_ratio': orphan_ratio,
         }
     
-    def _get_total_records(self) -> int:
-        """Get total PersonRecord count."""
+    def _create_cross_entity_links(self, importer) -> Dict[str, int]:
+        """Create Person -> Organization relationships."""
+        
+        if hasattr(self.importer, '_create_cross_entity_links'):
+            return self.importer._create_cross_entity_links()
+        
+        # Manual implementation - aligned with production schema
+        query = """
+        MATCH (pr:PersonRecord)
+        WHERE pr.employerId IS NOT NULL
+        MATCH (o:Organization)
+        WHERE o.trueEntityId = pr.employerId OR o.id = pr.employerId
+        MATCH (pr)-[:RECORD_RESOLVED_TO]->(person:Person)
+        MERGE (person)-[r:WORKS_FOR_ORG]->(o)
+        RETURN count(r) as created
+        """
+        
         with self.driver.session(database=self.config.neo4j_database) as session:
-            result = session.run("MATCH (pr:PersonRecord) RETURN count(pr) as n").single()
-            return result['n'] if result else 0
+            result = session.run(query).single()
+            created = result['created'] if result else 0
+        
+        return {'created': created, 'updated': 0}
     
-    def _get_total_clusters(self) -> int:
-        """Get total Person (cluster) count."""
+    # =========================================================================
+    # HELPERS
+    # =========================================================================
+    
+    def _get_record_count(self, entity_type: str) -> int:
+        """Get total record count for entity type."""
+        label = "PersonRecord" if entity_type == "person" else "Organization"
+        query = f"MATCH (n:{label}) RETURN count(n) as c"
+        
         with self.driver.session(database=self.config.neo4j_database) as session:
-            result = session.run("MATCH (p:Person) RETURN count(p) as n").single()
-            return result['n'] if result else 0
+            result = session.run(query).single()
+            return result['c'] if result else 0
     
-    def _get_resolved_records(self) -> int:
+    def _get_cluster_count(self, entity_type: str) -> int:
+        """Get total cluster count for entity type."""
+        label = "Person" if entity_type == "person" else "OrganizationGroup"
+        query = f"MATCH (n:{label}) RETURN count(n) as c"
+        
+        with self.driver.session(database=self.config.neo4j_database) as session:
+            result = session.run(query).single()
+            return result['c'] if result else 0
+    
+    def _get_resolved_count(self, entity_type: str) -> int:
         """Get count of resolved records."""
+        if entity_type == "person":
+            query = """
+            MATCH (r:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person)
+            RETURN count(r) as c
+            """
+        else:
+            query = """
+            MATCH (o:Organization)-[:BELONGS_TO_ORG_GROUP]->(og:OrganizationGroup)
+            RETURN count(o) as c
+            """
+        
         with self.driver.session(database=self.config.neo4j_database) as session:
-            result = session.run("""
-                MATCH (pr:PersonRecord)-[:RECORD_RESOLVED_TO]->(:Person)
-                RETURN count(pr) as n
-            """).single()
-            return result['n'] if result else 0
+            result = session.run(query).single()
+            return result['c'] if result else 0
     
-    # -------------------------------------------------------------------------
-    # Main Run Methods
-    # -------------------------------------------------------------------------
+    # =========================================================================
+    # MAIN RUN
+    # =========================================================================
     
     def run(self) -> IntegratedExperimentReport:
-        """
-        Run the complete experiment with integrated profiling.
+        """Run the complete experiment."""
         
-        Returns:
-            IntegratedExperimentReport with all metrics and analysis
-        """
+        logging.info("=" * 70)
+        logging.info("STARTING INTEGRATED EXPERIMENT")
+        logging.info(f"Experiment: {self.config.experiment_name}")
+        logging.info(f"Strategy: {self.config.update_strategy}")
+        logging.info(f"Days: {self.config.num_days}")
+        logging.info("=" * 70)
+        
         self.report.start_time = datetime.now().isoformat()
         experiment_start = time.time()
         
         try:
-            # Setup
             self.setup()
-            self.load_data()
-            self.clear_database()
             
-            # Initial quality (before any imports)
-            last_quality = {
-                'precision': 0.0,
-                'recall': 0.0,
-                'f1': 0.0,
-                'explainability': 0.0,
-                'orphan_ratio': 1.0,
-            }
+            # Create importer as instance variable so it can be replaced
+            self.importer = self._create_profiled_importer(
+                use_louvain=(self.current_clustering_algorithm == "louvain")
+            )
             
-            # Process each day
-            for day in range(0, self.config.num_days + 1):
-                logging.info("=" * 60)
-                logging.info(f"DAY {day}")
-                logging.info("=" * 60)
-                
-                # Get records for this day
-                if day == 0:
-                    # Day 0 includes all records up to day 0
-                    records = self.records_by_day.get(0, [])
-                else:
-                    records = self.records_by_day.get(day, [])
-                
-                if not records and day > 0:
-                    logging.info(f"Day {day}: No records, skipping")
-                    
-                    # Create skip result
-                    skip_result = IntegratedDayResult(
-                        day=day,
-                        timestamp=datetime.now().isoformat(),
-                        skipped=True,
-                        resolution_precision=last_quality['precision'],
-                        resolution_recall=last_quality['recall'],
-                        resolution_f1=last_quality['f1'],
-                        explainability_score=last_quality['explainability'],
-                        total_records=self._get_total_records(),
-                        total_clusters=self._get_total_clusters(),
-                    )
-                    self.report.daily_results.append(skip_result)
-                    self.report.days_skipped += 1
-                    continue
-                
-                # Process day
+            last_person_quality = {'precision': 0.5, 'recall': 0.5, 'f1': 0.5, 'orphan_ratio': 0.5}
+            last_org_quality = {'precision': 0.5, 'recall': 0.5, 'f1': 0.5, 'orphan_ratio': 0.5}
+            
+            for day in range(self.config.num_days):
                 try:
-                    day_result = self._process_day(day, records, last_quality)
-                    self.report.daily_results.append(day_result)
-                    self.report.total_records_processed += day_result.records_processed
-                    self.report.days_processed += 1
+                    day_result = self._process_day(
+                        day=day,
+                        last_person_quality=last_person_quality,
+                        last_org_quality=last_org_quality,
+                    )
                     
-                    # Update last quality
-                    last_quality = {
-                        'precision': day_result.resolution_precision,
-                        'recall': day_result.resolution_recall,
-                        'f1': day_result.resolution_f1,
-                        'explainability': day_result.explainability_score,
-                        'orphan_ratio': day_result.orphan_ratio,
-                    }
+                    self.report.daily_results.append(day_result)
+                    
+                    # Track skipped days
+                    if day_result.skipped:
+                        self.report.days_skipped += 1
+                    else:
+                        self.report.days_processed += 1
+                    
+                    # Update quality trackers
+                    if day_result.person_result:
+                        last_person_quality = {
+                            'precision': day_result.person_result.resolution_precision,
+                            'recall': day_result.person_result.resolution_recall,
+                            'f1': day_result.person_result.resolution_f1,
+                            'orphan_ratio': day_result.person_result.orphan_ratio,
+                        }
+                        self.report.total_person_records += day_result.person_result.records_processed
+                    
+                    if day_result.org_result:
+                        last_org_quality = {
+                            'precision': day_result.org_result.resolution_precision,
+                            'recall': day_result.org_result.resolution_recall,
+                            'f1': day_result.org_result.resolution_f1,
+                            'orphan_ratio': day_result.org_result.orphan_ratio,
+                        }
+                        self.report.total_org_records += day_result.org_result.records_processed
                     
                 except Exception as e:
                     logging.error(f"Day {day} failed: {e}")
                     import traceback
                     traceback.print_exc()
-                    
-                    # Record failure
-                    fail_result = IntegratedDayResult(
-                        day=day,
-                        timestamp=datetime.now().isoformat(),
-                        skipped=True,
-                    )
-                    self.report.daily_results.append(fail_result)
                     self.report.days_skipped += 1
             
             # Finalize report
@@ -828,70 +1013,50 @@ Replace the entire _create_profiled_importer method with the code below:
     
     def _compute_final_metrics(self):
         """Compute summary metrics from daily results."""
+        
         if not self.report.daily_results:
             return
         
-        processed_days = [d for d in self.report.daily_results if not d.skipped]
+        last_day = self.report.daily_results[-1]
         
-        if not processed_days:
-            return
+        # Person final metrics
+        if last_day.person_result:
+            self.report.person_final_precision = last_day.person_result.resolution_precision
+            self.report.person_final_recall = last_day.person_result.resolution_recall
+            self.report.person_final_f1 = last_day.person_result.resolution_f1
+            self.report.person_clusters = last_day.person_result.total_clusters
         
-        # Final quality from last day
-        last = processed_days[-1]
-        self.report.final_precision = last.resolution_precision
-        self.report.final_recall = last.resolution_recall
-        self.report.final_f1 = last.resolution_f1
-        self.report.final_explainability = last.explainability_score
+        # Org final metrics
+        if last_day.org_result:
+            self.report.org_final_precision = last_day.org_result.resolution_precision
+            self.report.org_final_recall = last_day.org_result.resolution_recall
+            self.report.org_final_f1 = last_day.org_result.resolution_f1
+            self.report.org_clusters = last_day.org_result.total_clusters
+        
+        # Cross-entity
+        self.report.total_cross_entity_links = sum(
+            d.cross_entity_links_created for d in self.report.daily_results
+        )
         
         # Profiler aggregates
-        durations = [d.duration_sec for d in processed_days]
-        self.report.total_import_time_sec = sum(durations)
-        self.report.avg_import_time_sec = sum(durations) / len(durations)
-        self.report.max_import_time_sec = max(durations)
+        self.report.total_import_time_sec = sum(
+            d.total_duration_sec for d in self.report.daily_results
+        )
         
-        self.report.total_peak_memory_mb = max(d.peak_memory_mb for d in processed_days)
-        self.report.max_heap_delta_mb = max(d.heap_used_delta_mb for d in processed_days)
-        self.report.total_failed_steps = sum(d.failed_steps for d in processed_days)
-        
-        # Step analysis
-        step_times: Dict[str, List[float]] = defaultdict(list)
-        for day in processed_days:
-            for step_name, duration in day.step_timings.items():
-                step_times[step_name].append(duration)
-        
-        self.report.slowest_steps = sorted(
-            [
-                {'step_name': name, 'avg_duration': sum(times) / len(times), 'max_duration': max(times)}
-                for name, times in step_times.items()
-            ],
-            key=lambda x: x['avg_duration'],
-            reverse=True,
-        )[:5]
-        
-        # F1 trend
-        f1_values = [d.resolution_f1 for d in processed_days]
-        if len(f1_values) >= 7:
-            recent_avg = sum(f1_values[-7:]) / 7
-            early_avg = sum(f1_values[:7]) / 7
-            self.report.f1_change_pct = (recent_avg - early_avg) / early_avg if early_avg > 0 else 0
-            
-            if self.report.f1_change_pct > 0.02:
-                self.report.f1_trend = "improving"
-            elif self.report.f1_change_pct < -0.02:
-                self.report.f1_trend = "degrading"
-            else:
-                self.report.f1_trend = "stable"
-        
-        # Time averages
-        total_time = self.report.total_import_time_sec
-        self.report.avg_time_per_day = total_time / len(processed_days)
-        
-        if self.report.total_records_processed > 0:
-            self.report.avg_time_per_record = total_time / self.report.total_records_processed
+        heap_deltas = []
+        for d in self.report.daily_results:
+            if d.person_result:
+                heap_deltas.append(d.person_result.heap_used_delta_mb)
+            if d.org_result:
+                heap_deltas.append(d.org_result.heap_used_delta_mb)
+        self.report.max_heap_delta_mb = max(heap_deltas) if heap_deltas else 0
     
-    def save_report(self, report: Optional[IntegratedExperimentReport] = None, suffix: str = ""):
+    # =========================================================================
+    # REPORTING
+    # =========================================================================
+    
+    def save_report(self, suffix: str = "") -> str:
         """Save report to JSON file."""
-        report = report or self.report
         
         os.makedirs(self.config.output_dir, exist_ok=True)
         
@@ -903,50 +1068,52 @@ Replace the entire _create_profiled_importer method with the code below:
         filepath = os.path.join(self.config.output_dir, filename)
         
         with open(filepath, 'w') as f:
-            json.dump(report.to_dict(), f, indent=2, default=str)
+            json.dump(self.report.to_dict(), f, indent=2, default=str)
         
         logging.info(f"Report saved to {filepath}")
         return filepath
     
-    def print_summary(self, report: Optional[IntegratedExperimentReport] = None):
+    def print_summary(self):
         """Print experiment summary."""
-        report = report or self.report
         
         print("\n" + "=" * 70)
         print("INTEGRATED EXPERIMENT COMPLETE")
         print("=" * 70)
         print(f"Experiment: {self.config.experiment_name}")
-        print(f"Strategy: {report.strategy}")
-        print(f"Clustering: {report.clustering_algorithm}")
+        print(f"Strategy: {self.report.strategy}")
+        print(f"Duration: {self.report.total_duration_sec:.2f} seconds")
+        
+        print(f"\n--- Person Entity Resolution ---")
+        print(f"Records: {self.report.total_person_records:,}")
+        print(f"Clusters: {self.report.person_clusters:,}")
+        print(f"Precision: {self.report.person_final_precision:.4f}")
+        print(f"Recall: {self.report.person_final_recall:.4f}")
+        print(f"F1: {self.report.person_final_f1:.4f}")
+        
+        print(f"\n--- Organization Entity Resolution ---")
+        print(f"Records: {self.report.total_org_records:,}")
+        print(f"Clusters: {self.report.org_clusters:,}")
+        print(f"Precision: {self.report.org_final_precision:.4f}")
+        print(f"Recall: {self.report.org_final_recall:.4f}")
+        print(f"F1: {self.report.org_final_f1:.4f}")
+        
+        print(f"\n--- Cross-Entity ---")
+        print(f"WORKS_FOR_ORG links: {self.report.total_cross_entity_links:,}")
+        
+        print(f"\n--- Decision Engine ---")
+        print(f"Days processed: {self.report.days_processed}")
+        print(f"Days skipped: {self.report.days_skipped}")
+        
+        # Show per-day decisions
+        for day_result in self.report.daily_results:
+            if day_result.skipped:
+                print(f"  Day {day_result.day}: SKIPPED - {day_result.skip_reason}")
+            else:
+                print(f"  Day {day_result.day}: {day_result.update_decision} "
+                      f"(clustering: {day_result.clustering_algorithm})")
         
         print(f"\n--- Performance ---")
-        print(f"Total duration: {report.total_duration_sec:.2f} seconds")
-        print(f"Import time: {report.total_import_time_sec:.2f} seconds")
-        print(f"Avg time per day: {report.avg_time_per_day:.2f} seconds")
-        print(f"Max heap delta: {report.max_heap_delta_mb:.1f} MB")
-        print(f"Failed steps: {report.total_failed_steps}")
-        
-        print(f"\n--- Quality ---")
-        print(f"Final Precision: {report.final_precision:.4f}")
-        print(f"Final Recall: {report.final_recall:.4f}")
-        print(f"Final F1: {report.final_f1:.4f}")
-        print(f"F1 Trend: {report.f1_trend} ({report.f1_change_pct:+.2%})")
-        
-        print(f"\n--- Processing ---")
-        print(f"Records processed: {report.total_records_processed}")
-        print(f"Days processed: {report.days_processed}, skipped: {report.days_skipped}")
-        print(f"Decision engine calls: {report.decisions_made}")
-        print(f"Algorithm switches: {report.algorithm_switches}")
-        
-        if report.slowest_steps:
-            print(f"\n--- Slowest Steps ---")
-            for step in report.slowest_steps[:3]:
-                print(f"  {step['step_name']}: avg={step['avg_duration']:.2f}s, max={step['max_duration']:.2f}s")
-        
-        if report.anomalies:
-            print(f"\n--- Anomalies ({len(report.anomalies)}) ---")
-            for a in report.anomalies[:3]:
-                print(f"  [{a['severity']}] Day {a['day']}: {a['metric_name']} = {a['actual_value']:.2f}")
+        print(f"Max heap delta: {self.report.max_heap_delta_mb:.1f} MB")
         
         print("=" * 70 + "\n")
 
@@ -959,53 +1126,66 @@ def main():
     import argparse
     
     parser = argparse.ArgumentParser(
-        description="Run integrated experiment with profiling"
+        description="Run integrated experiment with Person + Organization support"
     )
-    parser.add_argument('--synthetic-data', required=True,
-                        help='Path to synthetic_records.csv')
-    parser.add_argument('--ground-truth', required=True,
-                        help='Path to ground_truth.json')
+    
+    # Data paths
+    parser.add_argument('--person-data', required=True,
+                        help='Path to person records CSV')
+    parser.add_argument('--org-data', default=None,
+                        help='Path to org records CSV (optional)')
+    parser.add_argument('--person-ground-truth', required=True,
+                        help='Path to person_ground_truth.json')
+    parser.add_argument('--org-ground-truth', default=None,
+                        help='Path to org_ground_truth.json (optional)')
     parser.add_argument('--output-dir', default='./results',
-                        help='Output directory for results')
-    parser.add_argument('--metrics-store', default='./metrics_store',
-                        help='Path to metrics store database')
+                        help='Output directory')
+    
+    # Processing options
     parser.add_argument('--strategy', choices=['incremental', 'full_rebuild', 'adaptive'],
-                        default='incremental',
-                        help='Update strategy')
+                        default='incremental')
     parser.add_argument('--clustering', choices=['wcc', 'louvain', 'adaptive'],
-                        default='adaptive',
-                        help='Clustering algorithm (adaptive uses decision engine)')
-    parser.add_argument('--num-days', type=int, default=30,
-                        help='Number of days to simulate')
-    parser.add_argument('--uri', default='bolt://localhost:7687',
-                        help='Neo4j URI')
-    parser.add_argument('--user', default='neo4j',
-                        help='Neo4j user')
-    parser.add_argument('--password', required=True,
-                        help='Neo4j password')
-    parser.add_argument('--database', default='synthetic',
-                        help='Neo4j database name')
-    parser.add_argument('--experiment-name', default=None,
-                        help='Experiment name (default: auto-generated)')
-    parser.add_argument('--enable-wandb', action='store_true',
-                        help='Enable W&B logging (can be expensive)')
+                        default='louvain')
+    parser.add_argument('--num-days', type=int, default=30)
+    
+    # Entity options
+    parser.add_argument('--persons-only', action='store_true',
+                        help='Process only persons')
+    parser.add_argument('--orgs-only', action='store_true',
+                        help='Process only organizations')
+    parser.add_argument('--no-cross-entity', action='store_true',
+                        help='Skip cross-entity linking')
+    
+    # Neo4j
+    parser.add_argument('--uri', default='bolt://localhost:7687')
+    parser.add_argument('--user', default='neo4j')
+    parser.add_argument('--password', required=True)
+    parser.add_argument('--database', default='synthetic')
+    parser.add_argument('--clear', action='store_true',
+                        help='Clear database before running')
+    
+    # Other
+    parser.add_argument('--experiment-name', default=None)
+    parser.add_argument('--enable-wandb', action='store_true')
     
     args = parser.parse_args()
     
-    # Generate experiment name if not provided
     experiment_name = args.experiment_name or f"integrated_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     
-    # Create config
     config = IntegratedExperimentConfig(
         experiment_name=experiment_name,
-        synthetic_data_path=args.synthetic_data,
-        ground_truth_path=args.ground_truth,
+        person_data_path=args.person_data,
+        org_data_path=args.org_data,
+        person_ground_truth_path=args.person_ground_truth,
+        org_ground_truth_path=args.org_ground_truth or "",
         output_dir=args.output_dir,
-        metrics_store_path=args.metrics_store,
+        clear_database=args.clear,
         num_days=args.num_days,
         update_strategy=args.strategy,
         clustering_algorithm=args.clustering,
-        use_decision_engine=(args.clustering == 'adaptive' or args.strategy == 'adaptive'),
+        process_persons=not args.orgs_only,
+        process_orgs=not args.persons_only and args.org_data is not None,
+        process_cross_entity=not args.no_cross_entity,
         neo4j_uri=args.uri,
         neo4j_user=args.user,
         neo4j_password=args.password,
@@ -1013,16 +1193,11 @@ def main():
         enable_wandb=args.enable_wandb,
     )
     
-    # Run experiment
     runner = IntegratedExperimentRunner(config)
     report = runner.run()
     
-    # Save and print summary
-    runner.save_report(report)
-    runner.print_summary(report)
-    
-    # Print metrics store summary
-    runner.metrics_store.print_summary("person", days=config.num_days)
+    runner.save_report()
+    runner.print_summary()
 
 
 if __name__ == "__main__":

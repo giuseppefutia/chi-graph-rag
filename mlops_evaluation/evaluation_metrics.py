@@ -137,6 +137,7 @@ class EntityResolutionEvaluator:
             ground_truth_path: Path to ground_truth.json from synthetic generator
         """
         self.ground_truth = None
+        self.ground_truth_clusters = {}
         self.expected_pairs: Set[Tuple[str, str]] = set()
         self.record_to_entity: Dict[str, str] = {}
         
@@ -144,7 +145,12 @@ class EntityResolutionEvaluator:
             self.load_ground_truth(ground_truth_path)
     
     def load_ground_truth(self, filepath: str):
-        """Load ground truth from JSON file."""
+        """Load ground truth from JSON file.
+        
+        Supports two formats:
+        1. Old format: {"expected_clusters": {"entity_id": ["rec1", "rec2"]}}
+        2. New format: {"entities": {"entity_id": {"record_ids": ["rec1", "rec2"]}}}
+        """
         with open(filepath) as f:
             self.ground_truth = json.load(f)
         
@@ -152,7 +158,23 @@ class EntityResolutionEvaluator:
         self.expected_pairs = set()
         self.record_to_entity = {}
         
-        for entity_id, record_ids in self.ground_truth['expected_clusters'].items():
+        # Handle both formats
+        if 'expected_clusters' in self.ground_truth:
+            # Old format: direct mapping
+            clusters = self.ground_truth['expected_clusters']
+        elif 'entities' in self.ground_truth:
+            # New format from integrated_synthetic_generator
+            clusters = {
+                entity_id: entity_data['record_ids']
+                for entity_id, entity_data in self.ground_truth['entities'].items()
+            }
+        elif 'clusters' in self.ground_truth:
+            # Alternative format
+            clusters = self.ground_truth['clusters']
+        else:
+            raise ValueError("Ground truth must have 'expected_clusters', 'entities', or 'clusters' key")
+        
+        for entity_id, record_ids in clusters.items():
             for rid in record_ids:
                 self.record_to_entity[rid] = entity_id
             
@@ -164,6 +186,9 @@ class EntityResolutionEvaluator:
         
         logging.info(f"Loaded ground truth: {len(self.record_to_entity)} records, "
                      f"{len(self.expected_pairs)} expected pairs")
+        
+        # Store clusters for later reference
+        self.ground_truth_clusters = clusters
     
     def evaluate_clusters(
         self, 
@@ -210,7 +235,7 @@ class EntityResolutionEvaluator:
             false_positives=false_positives,
             false_negatives=false_negatives,
             num_predicted_clusters=len(predicted_clusters),
-            num_ground_truth_clusters=len(self.ground_truth['expected_clusters']),
+            num_ground_truth_clusters=len(self.ground_truth_clusters),
         )
     
     def evaluate_edges(
@@ -361,7 +386,7 @@ class FullTextSearchEvaluator:
         """
         Evaluate brute-force pairwise comparison.
         
-        Computes similarity for ALL pairs - O(n²) complexity.
+        Computes similarity for ALL pairs - O(nÂ²) complexity.
         """
         start_time = time.time()
         
@@ -504,7 +529,7 @@ class FullTextSearchEvaluator:
     
     @staticmethod
     def _sorensen_dice(s1: str, s2: str) -> float:
-        """Compute Sørensen-Dice similarity."""
+        """Compute SÃ¸rensen-Dice similarity."""
         if not s1 or not s2:
             return 0.0
         
@@ -626,30 +651,68 @@ class ExplainabilityMetricsCollector:
 
 
 # =============================================================================
-# MAIN / EXAMPLE USAGE
+# MAIN / CLI
 # =============================================================================
 
 if __name__ == "__main__":
-    # Example: Evaluate synthetic data
     import argparse
     
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Evaluate entity resolution against ground truth")
     parser.add_argument('--ground-truth', required=True, help='Path to ground_truth.json')
-    parser.add_argument('--predicted', required=True, help='Path to predicted_clusters.json')
+    
+    # Option 1: From file
+    parser.add_argument('--predicted', help='Path to predicted_clusters.json')
+    
+    # Option 2: From database
+    parser.add_argument('--uri', default='bolt://localhost:7687', help='Neo4j URI')
+    parser.add_argument('--user', default='neo4j', help='Neo4j username')
+    parser.add_argument('--password', help='Neo4j password')
+    parser.add_argument('--database', default='synthetic', help='Neo4j database')
+    parser.add_argument('--entity-type', default='person', choices=['person', 'organization'], 
+                        help='Entity type to evaluate')
+    
     args = parser.parse_args()
+    
+    # Get predicted clusters
+    if args.predicted:
+        # Load from file
+        with open(args.predicted) as f:
+            predicted = json.load(f)
+        print(f"Loaded {len(predicted)} predicted clusters from file")
+    elif args.password:
+        # Load from database
+        from neo4j import GraphDatabase
+        driver = GraphDatabase.driver(args.uri, auth=(args.user, args.password))
+        
+        predicted = {}
+        with driver.session(database=args.database) as session:
+            if args.entity_type == 'person':
+                result = session.run('''
+                    MATCH (pr:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person)
+                    RETURN p.clusterId as cluster_id, collect(pr.id) as record_ids
+                ''')
+            else:
+                result = session.run('''
+                    MATCH (o:Organization)-[:BELONGS_TO_ORG_GROUP]->(og:OrganizationGroup)
+                    RETURN og.clusterId as cluster_id, collect(o.id) as record_ids
+                ''')
+            
+            for record in result:
+                predicted[record['cluster_id']] = record['record_ids']
+        
+        driver.close()
+        print(f"Loaded {len(predicted)} predicted clusters from database")
+    else:
+        parser.error("Either --predicted or --password (for database) is required")
     
     # Load ground truth
     evaluator = EntityResolutionEvaluator(args.ground_truth)
-    
-    # Load predicted clusters
-    with open(args.predicted) as f:
-        predicted = json.load(f)
     
     # Evaluate
     metrics = evaluator.evaluate_clusters(predicted)
     
     print("\n" + "=" * 60)
-    print("ENTITY RESOLUTION EVALUATION")
+    print(f"ENTITY RESOLUTION EVALUATION ({args.entity_type.upper()})")
     print("=" * 60)
     print(json.dumps(metrics.to_dict(), indent=2))
     print("=" * 60)

@@ -107,7 +107,7 @@ class NameVariationGenerator:
         self, 
         typo_rate: float = 0.05,        # Reduced from 0.1
         abbreviation_rate: float = 0.05, # Reduced from 0.15 (mainly for middle)
-        missing_middle_rate: float = 0.3
+        missing_middle_rate: float = 0.563  # REAL: 56.3% from Chicago data (was 0.3)
     ):
         self.typo_rate = typo_rate
         self.abbreviation_rate = abbreviation_rate
@@ -195,7 +195,7 @@ class NameVariationGenerator:
 
 def sorensen_dice_similarity(s1: str, s2: str) -> float:
     """
-    Compute Sørensen-Dice coefficient between two strings using bigrams.
+    Compute SÃ¸rensen-Dice coefficient between two strings using bigrams.
     
     This matches the similarity function used in people_cluster.py:
     apoc.text.sorensenDiceSimilarity(name, node.fullName)
@@ -240,18 +240,52 @@ class SyntheticDataGenerator:
     - Attribute null rates
     """
     
-    # Default fallback names if diagnostics don't have common names
+    # Default fallback names from REAL Chicago owners data (326,111 records)
+    # Names weighted by actual frequency in the dataset
     DEFAULT_FIRST_NAMES = [
-        'John', 'James', 'Michael', 'Robert', 'David', 'William', 'Richard', 'Joseph',
-        'Mary', 'Patricia', 'Jennifer', 'Linda', 'Elizabeth', 'Barbara', 'Susan', 'Jessica',
-        'Maria', 'Jose', 'Carlos', 'Juan', 'Luis', 'Miguel', 'Rosa', 'Carmen'
+        # Top names (>2500 occurrences) - appear multiple times for weighting
+        'MICHAEL', 'MICHAEL', 'MICHAEL', 'JOHN', 'JOHN', 'JOHN',
+        'ROBERT', 'ROBERT', 'JAMES', 'JAMES', 'DAVID', 'DAVID',
+        'MARIA', 'MARIA', 'WILLIAM', 'WILLIAM', 'JOSE', 'JOSE',
+        'RICHARD', 'RICHARD', 'THOMAS', 'THOMAS', 'JOSEPH', 'JOSEPH',
+        # Medium frequency (1000-2500)
+        'DANIEL', 'MARK', 'PAUL', 'ANTHONY', 'GEORGE', 'PETER',
+        'CHARLES', 'BRIAN', 'STEVEN', 'CHRISTOPHER', 'KEVIN', 'JUAN',
+        'MARY', 'ANDREW', 'EDWARD', 'SCOTT', 'JEFFREY', 'MATTHEW',
+        'MOHAMMAD', 'KENNETH', 'TIMOTHY', 'FRANK', 'JENNIFER', 'RONALD',
+        'STEPHEN', 'ERIC', 'LUIS', 'ELIZABETH', 'JASON', 'GREGORY',
+        'PATRICIA', 'SUSAN', 'PATRICK', 'DONALD', 'MOHAMMED', 'CARLOS',
+        'LISA', 'BARBARA', 'MARTIN', 'NANCY', 'KAREN', 'LINDA',
     ]
     
     DEFAULT_LAST_NAMES = [
-        'Smith', 'Johnson', 'Williams', 'Brown', 'Jones', 'Garcia', 'Miller', 'Davis',
-        'Rodriguez', 'Martinez', 'Hernandez', 'Lopez', 'Gonzalez', 'Wilson', 'Anderson',
-        'Thomas', 'Taylor', 'Moore', 'Jackson', 'Martin', 'Lee', 'Perez', 'Thompson', 'White'
+        # Top names from Chicago data - PATEL is #1, not Smith!
+        'PATEL', 'PATEL', 'PATEL', 'KIM', 'KIM', 'JOHNSON', 'JOHNSON',
+        'SMITH', 'SMITH', 'WILLIAMS', 'WILLIAMS', 'LEE', 'LEE',
+        'GARCIA', 'GARCIA', 'HERNANDEZ', 'RODRIGUEZ', 'MARTINEZ',
+        'BROWN', 'JONES', 'GONZALEZ', 'PEREZ', 'LOPEZ', 'DAVIS',
+        # Medium frequency - ethnically diverse Chicago names
+        'NGUYEN', 'JACKSON', 'SANCHEZ', 'MILLER', 'KHAN', 'HARRIS',
+        'THOMAS', 'RAMIREZ', 'TORRES', 'CHEN', 'DIAZ', 'ALI', 'PARK',
+        'WILSON', 'TAYLOR', 'ANDERSON', 'MOORE', 'ROBINSON', 'FLORES',
+        'SHAH', 'THOMPSON', 'AHMED', 'RIVERA', 'GOMEZ', 'WALKER',
+        'MARTIN', 'WHITE', 'LI', 'LEWIS', 'REYES', 'MORALES',
+        'GUTIERREZ', 'ALVAREZ', 'ORTIZ', 'CRUZ', 'WANG', 'SINGH',
     ]
+    
+    # Real null rates from Chicago data
+    CHICAGO_NULL_RATES = {
+        'first_name': 0.030,      # 3.0%
+        'middle_name': 0.563,     # 56.3% - most are missing!
+        'last_name': 0.031,       # 3.1%
+    }
+    
+    # Real name quality patterns from Chicago data
+    CHICAGO_NAME_QUALITY = {
+        'middle_single_char_rate': 0.677,    # 67.7% of middle names are just initials
+        'hyphenated_last_rate': 0.014,       # 1.4% like "SMITH-JONES"
+        'multi_word_last_rate': 0.024,       # 2.4% like "DE LA CRUZ"
+    }
     
     def __init__(self, diagnostics: Dict[str, Any]):
         """
@@ -317,13 +351,17 @@ class SyntheticDataGenerator:
         sizes = self.er.get('cluster_sizes', [])
         
         if not sizes:
-            # Default distribution: mostly singletons, some small clusters, few large
+            # Default distribution from REAL Chicago data (210,370 unique names):
+            # - 73.5% singletons (154,608)
+            # - 16.6% pairs (34,907)
+            # - 5.4% triples (11,342)
+            # - ~4.5% larger clusters
             sizes = (
-                [1] * 60 +  # 60% singletons
-                [2] * 20 +  # 20% pairs
-                [3] * 10 +  # 10% triples
-                [4, 5] * 4 +  # 8% size 4-5
-                [6, 7, 8, 9, 10]  # 2% larger
+                [1] * 73 +   # 73.5% singletons (real Chicago data)
+                [2] * 17 +   # 16.6% pairs
+                [3] * 5 +    # 5.4% triples
+                [4] * 2 +    # ~2%
+                [5, 6, 7, 8, 9, 10]  # ~2% larger
             )
         
         return sizes
@@ -863,7 +901,7 @@ if __name__ == "__main__":
     # Enable dissimilar names mode if requested
     if args.dissimilar:
         generator.use_dissimilar_names = True
-        print("\n⚠️  DISSIMILAR NAMES MODE: Generating unique non-matching names")
+        print("\nâš ï¸  DISSIMILAR NAMES MODE: Generating unique non-matching names")
         print("   This mode is for testing algorithm correctness, not realistic simulation.\n")
     
     generator.generate(num_entities=args.num_entities, random_seed=args.seed)

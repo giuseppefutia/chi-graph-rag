@@ -1,55 +1,70 @@
 """
-Graph Diagnostics Extension for Synthetic Data Generation
+Enhanced Graph Diagnostics for Full Knowledge Graph
 
-This module EXTENDS your existing import_profiler.py to add
-diagnostics needed for synthetic data generation.
+Collects statistics from ALL entity types in the Chicago Knowledge Graph:
+- People (PersonRecord â†’ Person)
+- Organizations (OrgRecord â†’ Organization/OrganizationGroup)
+- Contracts (Contract â†’ Vendor)
+- Licenses (License â†’ Organization)
+- Cross-entity relationships (Person â†” Organization)
 
-It reuses:
-- Your entity_metrics structure
-- Your _analyze_graph_quality() method
-- Your Neo4j session patterns
-
-And adds:
-- Full distribution extraction (not just summary stats)
-- Name frequency analysis
-- Cross-source clustering metrics
+These statistics drive realistic synthetic data generation.
 
 Usage:
-    from profiling.import_profiler import ProfiledChicagoImporter
-    from mlops_evaluation.graph_diagnostics import SyntheticDataDiagnostics
+    from mlops_evaluation.graph_diagnostics import GraphDiagnosticsCollector
     
-    # After running your normal import with profiling:
-    diagnostics = SyntheticDataDiagnostics(driver, database)
-    synthetic_config = diagnostics.collect_for_synthetic_generation()
-    diagnostics.save_to_json("diagnostics/synthetic_config.json")
+    collector = GraphDiagnosticsCollector(driver, database)
+    diagnostics = collector.collect_all()
+    collector.save_to_json("diagnostics/graph_diagnostics.json")
+
+Or from command line:
+    python -m mlops_evaluation.graph_diagnostics \\
+        --password YOUR_PASSWORD \\
+        --database chicago \\
+        --output diagnostics/graph_diagnostics.json
 """
 
 import json
 import logging
-from typing import Dict, List, Any, Tuple
+from typing import Dict, List, Any, Tuple, Optional
 from collections import defaultdict
+from dataclasses import dataclass, asdict
+from datetime import datetime
 
 logging.basicConfig(level=logging.INFO)
 
 
-class SyntheticDataDiagnostics:
+@dataclass
+class EntityTypeStats:
+    """Statistics for a single entity type."""
+    entity_type: str
+    total_records: int
+    total_entities: int
+    cluster_sizes: List[int]
+    singleton_count: int
+    singleton_rate: float
+    avg_cluster_size: float
+    max_cluster_size: int
+    null_rates: Dict[str, float]
+    common_values: Dict[str, List[Tuple[str, int]]]
+
+
+@dataclass 
+class CrossEntityStats:
+    """Statistics for cross-entity relationships."""
+    relationship_type: str
+    total_relationships: int
+    coverage_rate: float  # % of source entities with this relationship
+    avg_per_source: float
+    max_per_source: int
+
+
+class GraphDiagnosticsCollector:
     """
-    Collects additional diagnostics needed for synthetic data generation.
+    Collects comprehensive diagnostics from the full Knowledge Graph.
     
-    Designed to complement (not replace) your import_profiler.py metrics.
-    
-    Your import_profiler already captures:
-    - cluster counts, min/max/avg/median sizes
-    - similarity_relationships count
-    - louvain_modularity
-    - orphaned_records, total_entities
-    
-    This class adds:
-    - Full cluster size distribution (for sampling)
-    - Common name lists (for realistic generation)
-    - Cross-source ratios
-    - Attribute null rates
-    - Similarity score distribution
+    Designed to extract statistics needed for realistic synthetic data generation
+    across all entity types.
     """
     
     def __init__(self, driver, database: str = "neo4j"):
@@ -57,420 +72,770 @@ class SyntheticDataDiagnostics:
         Initialize with Neo4j connection.
         
         Args:
-            driver: Neo4j driver (reuse from your importer)
+            driver: Neo4j driver instance
             database: Database name
         """
         self.driver = driver
         self.database = database
+        self.diagnostics: Dict[str, Any] = {}
         
-        # Results storage - complements entity_metrics from import_profiler
-        self.synthetic_config: Dict[str, Any] = {}
+        logging.info(f"GraphDiagnosticsCollector initialized for database: {database}")
     
-    def collect_for_synthetic_generation(
-        self, 
-        existing_entity_metrics: Dict[str, Any] = None
-    ) -> Dict[str, Any]:
+    # =========================================================================
+    # MAIN COLLECTION METHOD
+    # =========================================================================
+    
+    def collect_all(self) -> Dict[str, Any]:
         """
-        Collect all diagnostics needed for synthetic data generation.
+        Collect diagnostics from all entity types.
         
-        Args:
-            existing_entity_metrics: Optional - pass entity_metrics from 
-                                     your ProfiledChicagoImporter to include
-                                     
         Returns:
-            Dict with all config needed for SyntheticDataGenerator
+            Complete diagnostics dictionary for synthetic generation
         """
-        logging.info("Collecting diagnostics for synthetic data generation...")
+        logging.info("=" * 60)
+        logging.info("COLLECTING GRAPH DIAGNOSTICS")
+        logging.info("=" * 60)
         
-        # Start with existing metrics if provided
-        if existing_entity_metrics:
-            self.synthetic_config['from_import_profiler'] = existing_entity_metrics
-        
-        # Collect additional distributions
-        self.synthetic_config['cluster_size_distribution'] = self._get_cluster_size_distribution()
-        self.synthetic_config['common_names'] = self._get_common_names()
-        self.synthetic_config['cross_source_metrics'] = self._get_cross_source_metrics()
-        self.synthetic_config['null_rates'] = self._get_null_rates()
-        self.synthetic_config['similarity_score_distribution'] = self._get_similarity_distribution()
-        self.synthetic_config['name_token_distribution'] = self._get_name_token_distribution()
-        
-        logging.info("Diagnostics collection complete")
-        return self.synthetic_config
-    
-    def _get_cluster_size_distribution(self) -> List[int]:
-        """
-        Get FULL cluster size distribution (not just summary stats).
-        
-        Your import_profiler gives avg/min/max/median.
-        This gives the actual list for sampling.
-        """
-        sizes = []
-        
-        query = """
-        MATCH (pr:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person)
-        WITH p, count(pr) as cluster_size
-        RETURN cluster_size
-        ORDER BY cluster_size
-        """
-        
-        with self.driver.session(database=self.database) as session:
-            result = session.run(query)
-            for record in result:
-                sizes.append(record['cluster_size'])
-        
-        logging.info(f"  Cluster sizes: {len(sizes)} clusters, "
-                     f"range [{min(sizes) if sizes else 0}, {max(sizes) if sizes else 0}]")
-        return sizes
-    
-    def _get_common_names(self, top_n: int = 50) -> Dict[str, List[Tuple[str, int]]]:
-        """
-        Get most common first and last names.
-        
-        Needed to generate realistic name overlap in synthetic data.
-        """
-        result = {
-            'first_names': [],
-            'last_names': [],
-            'middle_names': [],
+        self.diagnostics = {
+            'metadata': {
+                'collected_at': datetime.now().isoformat(),
+                'database': self.database,
+            },
+            
+            # Entity-specific statistics
+            'people': self._collect_people_stats(),
+            'organizations': self._collect_organization_stats(),
+            'contracts': self._collect_contract_stats(),
+            'licenses': self._collect_license_stats(),
+            
+            # Cross-entity relationships
+            'cross_entity': self._collect_cross_entity_stats(),
+            
+            # Graph-wide statistics
+            'graph_structure': self._collect_graph_structure(),
+            
+            # Legacy format for backward compatibility with existing synthetic_data_generator.py
+            'entity_resolution': self._build_legacy_format(),
+            'data_quality': self._build_legacy_data_quality(),
         }
         
-        # First names
-        query = """
-        MATCH (pr:PersonRecord)
-        WHERE pr.firstName IS NOT NULL AND pr.firstName <> ''
-        RETURN pr.firstName as name, count(*) as freq
-        ORDER BY freq DESC
-        LIMIT $limit
-        """
-        with self.driver.session(database=self.database) as session:
-            for record in session.run(query, {'limit': top_n}):
-                result['first_names'].append((record['name'], record['freq']))
+        logging.info("=" * 60)
+        logging.info("DIAGNOSTICS COLLECTION COMPLETE")
+        logging.info("=" * 60)
         
-        # Last names
-        query = """
-        MATCH (pr:PersonRecord)
-        WHERE pr.lastName IS NOT NULL AND pr.lastName <> ''
-        RETURN pr.lastName as name, count(*) as freq
-        ORDER BY freq DESC
-        LIMIT $limit
-        """
-        with self.driver.session(database=self.database) as session:
-            for record in session.run(query, {'limit': top_n}):
-                result['last_names'].append((record['name'], record['freq']))
-        
-        # Middle names/initials
-        query = """
-        MATCH (pr:PersonRecord)
-        WHERE pr.middleName IS NOT NULL AND pr.middleName <> ''
-        RETURN pr.middleName as name, count(*) as freq
-        ORDER BY freq DESC
-        LIMIT $limit
-        """
-        with self.driver.session(database=self.database) as session:
-            for record in session.run(query, {'limit': top_n}):
-                result['middle_names'].append((record['name'], record['freq']))
-        
-        logging.info(f"  Common names: {len(result['first_names'])} first, "
-                     f"{len(result['last_names'])} last")
-        return result
+        return self.diagnostics
     
-    def _get_cross_source_metrics(self) -> Dict[str, Any]:
-        """
-        Get cross-source entity linking statistics.
+    # =========================================================================
+    # PEOPLE STATISTICS (PersonRecord â†’ Person)
+    # =========================================================================
+    
+    def _collect_people_stats(self) -> Dict[str, Any]:
+        """Collect statistics for PersonRecord â†’ Person entity resolution."""
+        logging.info("\n--- Collecting PEOPLE statistics ---")
         
-        How many Person entities have records from both OWNERS and EMPLOYEES?
-        """
+        stats = {
+            'records': {},
+            'entities': {},
+            'clustering': {},
+            'names': {},
+            'cross_source': {},
+        }
+        
+        # Record counts by source
         query = """
-        MATCH (pr:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person)
-        WITH p, collect(DISTINCT pr.source) as sources, count(pr) as record_count
-        RETURN 
-            sum(CASE WHEN size(sources) > 1 THEN 1 ELSE 0 END) as cross_source_entities,
-            sum(CASE WHEN size(sources) = 1 THEN 1 ELSE 0 END) as single_source_entities,
-            count(p) as total_entities
-        """
-        
-        with self.driver.session(database=self.database) as session:
-            result = session.run(query).single()
-            
-            if result:
-                total = result['total_entities'] or 1
-                cross = result['cross_source_entities'] or 0
-                single = result['single_source_entities'] or 0
-                
-                metrics = {
-                    'cross_source_entities': cross,
-                    'single_source_entities': single,
-                    'total_entities': total,
-                    'cross_source_ratio': cross / total,
-                }
-            else:
-                metrics = {
-                    'cross_source_entities': 0,
-                    'single_source_entities': 0,
-                    'total_entities': 0,
-                    'cross_source_ratio': 0.0,
-                }
-        
-        # Also get records per source
-        source_query = """
         MATCH (pr:PersonRecord)
         RETURN pr.source as source, count(*) as count
         """
-        metrics['records_per_source'] = {}
         with self.driver.session(database=self.database) as session:
-            for record in session.run(source_query):
-                metrics['records_per_source'][record['source']] = record['count']
+            result = session.run(query)
+            stats['records']['by_source'] = {r['source']: r['count'] for r in result}
+            stats['records']['total'] = sum(stats['records']['by_source'].values())
         
-        logging.info(f"  Cross-source ratio: {metrics['cross_source_ratio']:.2%}")
-        return metrics
-    
-    def _get_null_rates(self) -> Dict[str, float]:
-        """
-        Get null/missing rates per attribute.
+        logging.info(f"  PersonRecords: {stats['records']['total']:,} total")
+        for source, count in stats['records']['by_source'].items():
+            logging.info(f"    {source}: {count:,}")
         
-        Needed to generate realistic data sparsity.
-        """
+        # Entity count and cluster sizes
         query = """
-        MATCH (pr:PersonRecord)
-        WITH count(pr) as total
-        MATCH (pr:PersonRecord)
-        RETURN 
-            total,
-            toFloat(sum(CASE WHEN pr.firstName IS NULL OR pr.firstName = '' THEN 1 ELSE 0 END)) / total as null_firstName,
-            toFloat(sum(CASE WHEN pr.lastName IS NULL OR pr.lastName = '' THEN 1 ELSE 0 END)) / total as null_lastName,
-            toFloat(sum(CASE WHEN pr.middleName IS NULL OR pr.middleName = '' THEN 1 ELSE 0 END)) / total as null_middleName,
-            toFloat(sum(CASE WHEN pr.employerId IS NULL THEN 1 ELSE 0 END)) / total as null_employerId,
-            toFloat(sum(CASE WHEN pr.title IS NULL OR pr.title = '' THEN 1 ELSE 0 END)) / total as null_title,
-            toFloat(sum(CASE WHEN pr.fullName IS NULL OR pr.fullName = '' OR pr.fullName = ' ' OR pr.fullName = '?' THEN 1 ELSE 0 END)) / total as null_fullName
+        MATCH (pr:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person)
+        WITH p, count(pr) as cluster_size
+        RETURN collect(cluster_size) as sizes, count(p) as entity_count
         """
-        
         with self.driver.session(database=self.database) as session:
             result = session.run(query).single()
-            
             if result:
-                null_rates = {
-                    'firstName': result['null_firstName'] or 0,
-                    'lastName': result['null_lastName'] or 0,
-                    'middleName': result['null_middleName'] or 0,
-                    'employerId': result['null_employerId'] or 0,
-                    'title': result['null_title'] or 0,
-                    'fullName': result['null_fullName'] or 0,
-                }
-            else:
-                null_rates = {}
+                sizes = result['sizes']
+                stats['entities']['total'] = result['entity_count']
+                stats['clustering']['sizes'] = sizes
+                stats['clustering']['singleton_count'] = sum(1 for s in sizes if s == 1)
+                stats['clustering']['singleton_rate'] = stats['clustering']['singleton_count'] / len(sizes) if sizes else 0
+                stats['clustering']['avg_size'] = sum(sizes) / len(sizes) if sizes else 0
+                stats['clustering']['max_size'] = max(sizes) if sizes else 0
+                stats['clustering']['size_distribution'] = self._compute_size_distribution(sizes)
         
-        logging.info(f"  Null rates: firstName={null_rates.get('firstName', 0):.1%}, "
-                     f"middleName={null_rates.get('middleName', 0):.1%}")
+        logging.info(f"  Person entities: {stats['entities'].get('total', 0):,}")
+        logging.info(f"  Singleton rate: {stats['clustering'].get('singleton_rate', 0):.1%}")
+        
+        # Name frequencies
+        stats['names']['first_names'] = self._get_top_values('PersonRecord', 'firstName', 50)
+        stats['names']['last_names'] = self._get_top_values('PersonRecord', 'lastName', 50)
+        stats['names']['middle_names'] = self._get_top_values('PersonRecord', 'middleName', 30)
+        
+        logging.info(f"  Top first name: {stats['names']['first_names'][0] if stats['names']['first_names'] else 'N/A'}")
+        logging.info(f"  Top last name: {stats['names']['last_names'][0] if stats['names']['last_names'] else 'N/A'}")
+        
+        # Null rates
+        stats['null_rates'] = self._get_null_rates('PersonRecord', [
+            'firstName', 'middleName', 'lastName', 'fullName', 'employerId', 'title', 'source'
+        ])
+        
+        logging.info(f"  Middle name null rate: {stats['null_rates'].get('middleName', 0):.1%}")
+        
+        # Cross-source entities
+        query = """
+        MATCH (pr:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person)
+        WITH p, collect(DISTINCT pr.source) as sources
+        RETURN 
+            sum(CASE WHEN size(sources) > 1 THEN 1 ELSE 0 END) as cross_source,
+            sum(CASE WHEN size(sources) = 1 THEN 1 ELSE 0 END) as single_source,
+            count(p) as total
+        """
+        with self.driver.session(database=self.database) as session:
+            result = session.run(query).single()
+            if result:
+                total = result['total'] or 1
+                stats['cross_source'] = {
+                    'cross_source_entities': result['cross_source'] or 0,
+                    'single_source_entities': result['single_source'] or 0,
+                    'cross_source_ratio': (result['cross_source'] or 0) / total,
+                }
+        
+        logging.info(f"  Cross-source ratio: {stats['cross_source'].get('cross_source_ratio', 0):.1%}")
+        
+        # Title distribution (for owners)
+        stats['titles'] = self._get_top_values('PersonRecord', 'title', 30)
+        
+        return stats
+    
+    # =========================================================================
+    # ORGANIZATION STATISTICS
+    # =========================================================================
+    
+    def _collect_organization_stats(self) -> Dict[str, Any]:
+        """Collect statistics for Organization entities."""
+        logging.info("\n--- Collecting ORGANIZATION statistics ---")
+        
+        stats = {
+            'records': {},
+            'entities': {},
+            'clustering': {},
+            'names': {},
+        }
+        
+        # Organization is the record layer, OrganizationGroup is the resolved entity
+        org_labels = ['Organization', 'OrganizationGroup']
+        
+        for label in org_labels:
+            query = f"MATCH (n:{label}) RETURN count(n) as count"
+            with self.driver.session(database=self.database) as session:
+                result = session.run(query).single()
+                count = result['count'] if result else 0
+                if count > 0:
+                    stats['records'][label] = count
+                    logging.info(f"  {label}: {count:,}")
+        
+        # If we have Organization entities with resolved groups
+        if 'Organization' in stats['records'] or 'OrganizationGroup' in stats['records']:
+            # Get cluster sizes from Organization -> OrganizationGroup
+            # (Organization is the record layer, OrganizationGroup is the resolved entity) â†’ Organization
+            query = """
+            MATCH (o:Organization)-[:BELONGS_TO_ORG_GROUP]->(og:OrganizationGroup)
+            WITH og, count(o) as cluster_size
+            RETURN collect(cluster_size) as sizes, count(og) as entity_count
+            """
+            with self.driver.session(database=self.database) as session:
+                try:
+                    result = session.run(query).single()
+                    if result and result['sizes']:
+                        sizes = result['sizes']
+                        stats['entities']['total'] = result['entity_count']
+                        stats['clustering']['sizes'] = sizes
+                        stats['clustering']['singleton_rate'] = sum(1 for s in sizes if s == 1) / len(sizes)
+                        stats['clustering']['avg_size'] = sum(sizes) / len(sizes)
+                        stats['clustering']['max_size'] = max(sizes)
+                        stats['clustering']['size_distribution'] = self._compute_size_distribution(sizes)
+                except Exception as e:
+                    logging.warning(f"  Could not collect Organization clustering: {e}")
+        
+        # Organization name patterns (property is 'name', not 'orgName')
+        for label in ['Organization', 'OrganizationGroup']:
+            names = self._get_top_values(label, 'name', 30)
+            if names:
+                stats['names'][f'{label}_name'] = names
+                logging.info(f"  Found {len(names)} {label}.name values")
+        
+        # Null rates for organization fields (using actual property names)
+        null_rates = self._get_null_rates('Organization', [
+            'name', 'source', 'componentId', 'addresses', 'addressCities', 'addressStates'
+        ])
+        if null_rates:
+            stats['null_rates'] = null_rates
+        
+        # Note: Production schema uses 'name' property, no separate legalName/dbaName
+        # DBA variation analysis would require those fields in the source data
+        
+        return stats
+    
+    # =========================================================================
+    # CONTRACT STATISTICS
+    # =========================================================================
+    
+    def _collect_contract_stats(self) -> Dict[str, Any]:
+        """Collect statistics for Contract entities."""
+        logging.info("\n--- Collecting CONTRACT statistics ---")
+        
+        stats = {
+            'records': {},
+            'vendors': {},
+            'departments': {},
+            'contract_types': {},
+        }
+        
+        # Total contracts and contract records
+        for label in ['Contract', 'ContractRecord']:
+            query = f"MATCH (c:{label}) RETURN count(c) as count"
+            with self.driver.session(database=self.database) as session:
+                result = session.run(query).single()
+                count = result['count'] if result else 0
+                if count > 0:
+                    stats['records'][label] = count
+                    logging.info(f"  {label}: {count:,}")
+        
+        if not stats['records']:
+            logging.info("  No Contract/ContractRecord nodes found")
+            return stats
+        
+        # Contracts per vendor via ContractRecord-[:HAS_VENDOR]->Organization
+        query = """
+        MATCH (cr:ContractRecord)-[:HAS_VENDOR]->(o:Organization)
+        WITH o, count(cr) as contract_count
+        RETURN collect(contract_count) as sizes, count(o) as vendor_count
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query).single()
+                if result and result['sizes'] and len(result['sizes']) > 0:
+                    sizes = result['sizes']
+                    stats['vendors']['unique_count'] = result['vendor_count']
+                    stats['vendors']['contracts_per_vendor'] = {
+                        'sizes': sizes,
+                        'mean': sum(sizes) / len(sizes),
+                        'median': sorted(sizes)[len(sizes)//2],
+                        'max': max(sizes),
+                        'distribution': self._compute_size_distribution(sizes),
+                    }
+                    logging.info(f"  Unique vendors: {stats['vendors']['unique_count']:,}")
+                    logging.info(f"  ContractRecords/vendor: mean={stats['vendors']['contracts_per_vendor']['mean']:.1f}, max={stats['vendors']['contracts_per_vendor']['max']}")
+            except Exception as e:
+                logging.warning(f"  Could not collect vendor stats: {e}")
+        
+        # Top vendor names via ContractRecord-[:HAS_VENDOR]->Organization
+        query = """
+        MATCH (cr:ContractRecord)-[:HAS_VENDOR]->(o:Organization)
+        RETURN o.name as name, count(cr) as count
+        ORDER BY count DESC LIMIT 30
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = list(session.run(query))
+                if result:
+                    stats['vendors']['top_names'] = [(r['name'], r['count']) for r in result if r['name']]
+            except Exception:
+                pass
+        
+        # Department distribution via ASSIGNS_CONTRACT relationship
+        query = """
+        MATCH (d:Department)-[:ASSIGNS_CONTRACT]->(c:Contract)
+        RETURN d.name as name, count(c) as count
+        ORDER BY count DESC LIMIT 50
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query)
+                stats['departments']['distribution'] = [(r['name'], r['count']) for r in result if r['name']]
+                if stats['departments']['distribution']:
+                    logging.info(f"  Unique departments: {len(stats['departments']['distribution'])}")
+            except Exception:
+                pass
+        
+        # Contract type distribution via HAS_CONTRACT_TYPE relationship
+        query = """
+        MATCH (c:Contract)-[:HAS_CONTRACT_TYPE]->(ct:ContractType)
+        RETURN ct.name as name, count(c) as count
+        ORDER BY count DESC LIMIT 30
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query)
+                stats['contract_types']['distribution'] = [(r['name'], r['count']) for r in result if r['name']]
+            except Exception:
+                pass
+        
+        return stats
+    
+    # =========================================================================
+    # LICENSE STATISTICS
+    # =========================================================================
+    
+    def _collect_license_stats(self) -> Dict[str, Any]:
+        """Collect statistics for LicenseRecord entities."""
+        logging.info("\n--- Collecting LICENSE statistics ---")
+        
+        stats = {
+            'records': {},
+            'organizations': {},
+            'license_types': {},
+        }
+        
+        # Total license records
+        query = "MATCH (l:LicenseRecord) RETURN count(l) as count"
+        with self.driver.session(database=self.database) as session:
+            result = session.run(query).single()
+            stats['records']['total'] = result['count'] if result else 0
+        
+        if stats['records']['total'] == 0:
+            logging.info("  No LicenseRecord nodes found")
+            return stats
+        
+        logging.info(f"  LicenseRecords: {stats['records']['total']:,}")
+        
+        # Licenses per organization via ORG_HAS_LICENSE relationship
+        query = """
+        MATCH (o:Organization)-[:ORG_HAS_LICENSE]->(l:LicenseRecord)
+        WITH o, count(l) as license_count
+        RETURN collect(license_count) as sizes, count(o) as org_count
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query).single()
+                if result and result['sizes']:
+                    sizes = result['sizes']
+                    stats['organizations']['unique_count'] = result['org_count']
+                    stats['organizations']['licenses_per_org'] = {
+                        'sizes': sizes,
+                        'mean': sum(sizes) / len(sizes),
+                        'median': sorted(sizes)[len(sizes)//2],
+                        'max': max(sizes),
+                        'distribution': self._compute_size_distribution(sizes),
+                    }
+                    logging.info(f"  Unique organizations with licenses: {stats['organizations']['unique_count']:,}")
+                    logging.info(f"  Licenses/org: mean={stats['organizations']['licenses_per_org']['mean']:.1f}, max={stats['organizations']['licenses_per_org']['max']}")
+            except Exception as e:
+                logging.warning(f"  Could not collect org-license stats: {e}")
+        
+        # License type distribution via HAS_LICENSE_TYPE relationship
+        # Note: LicenseType uses 'description' property, not 'name'
+        query = """
+        MATCH (l:LicenseRecord)-[:HAS_LICENSE_TYPE]->(lt:LicenseType)
+        RETURN lt.description as name, count(l) as count
+        ORDER BY count DESC LIMIT 50
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query)
+                stats['license_types']['distribution'] = [(r['name'], r['count']) for r in result if r['name']]
+                logging.info(f"  License types: {len(stats['license_types'].get('distribution', []))}")
+            except Exception:
+                pass
+        
+        return stats
+    
+    # =========================================================================
+    # CROSS-ENTITY STATISTICS
+    # =========================================================================
+    
+    def _collect_cross_entity_stats(self) -> Dict[str, Any]:
+        """Collect statistics about relationships between entity types."""
+        logging.info("\n--- Collecting CROSS-ENTITY statistics ---")
+        
+        stats = {
+            'person_to_org': {},
+            'contract_to_org': {},
+            'license_to_org': {},
+        }
+        
+        # PersonRecord â†’ Organization (via employerId)
+        query = """
+        MATCH (pr:PersonRecord)
+        WHERE pr.employerId IS NOT NULL
+        WITH count(pr) as with_employer, 
+             count(DISTINCT pr.employerId) as unique_employers
+        MATCH (pr2:PersonRecord)
+        WITH with_employer, unique_employers, count(pr2) as total
+        RETURN with_employer, unique_employers, total,
+               with_employer * 1.0 / total as coverage_rate
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query).single()
+                if result:
+                    stats['person_to_org'] = {
+                        'records_with_employer': result['with_employer'],
+                        'unique_employers_referenced': result['unique_employers'],
+                        'total_person_records': result['total'],
+                        'employer_coverage_rate': result['coverage_rate'],
+                    }
+                    logging.info(f"  Personâ†’Org coverage: {stats['person_to_org']['employer_coverage_rate']:.1%}")
+            except Exception as e:
+                logging.warning(f"  Could not collect person-org stats: {e}")
+        
+        # Check for explicit WORKS_FOR_ORG relationships
+        query = """
+        MATCH (p:Person)-[r:WORKS_FOR_ORG]->(o:Organization)
+        RETURN count(r) as rel_count, count(DISTINCT p) as person_count, count(DISTINCT o) as org_count
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query).single()
+                if result and result['rel_count'] > 0:
+                    stats['person_to_org']['explicit_relationships'] = {
+                        'total': result['rel_count'],
+                        'unique_people': result['person_count'],
+                        'unique_orgs': result['org_count'],
+                    }
+                    logging.info(f"  Explicit WORKS_FOR_ORG relationships: {result['rel_count']:,}")
+            except Exception:
+                pass
+        
+        # ContractRecord -> Organization (via HAS_VENDOR)
+        query = """
+        MATCH (cr:ContractRecord)-[:HAS_VENDOR]->(o:Organization)
+        RETURN count(*) as rel_count, count(DISTINCT cr) as contracts, count(DISTINCT o) as orgs
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query).single()
+                if result and result['rel_count'] > 0:
+                    stats['contract_to_org'] = {
+                        'total_relationships': result['rel_count'],
+                        'contract_records_linked': result['contracts'],
+                        'orgs_linked': result['orgs'],
+                    }
+                    logging.info(f"  ContractRecord->Org relationships: {result['rel_count']:,}")
+            except Exception:
+                pass
+        
+        # Organization -> LicenseRecord (via ORG_HAS_LICENSE)
+        query = """
+        MATCH (o:Organization)-[:ORG_HAS_LICENSE]->(l:LicenseRecord)
+        RETURN count(*) as rel_count, count(DISTINCT l) as licenses, count(DISTINCT o) as orgs
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query).single()
+                if result and result['rel_count'] > 0:
+                    stats['license_to_org'] = {
+                        'total_relationships': result['rel_count'],
+                        'licenses_linked': result['licenses'],
+                        'orgs_linked': result['orgs'],
+                    }
+                    logging.info(f"  Org->License relationships: {result['rel_count']:,}")
+            except Exception:
+                pass
+        
+        # Cross-source organization overlap (OrganizationGroups with BOTH contract orgs AND license orgs)
+        # Organizations from different sources are linked via OrganizationGroup resolution
+        query = """
+        MATCH (cr:ContractRecord)-[:HAS_VENDOR]->(o1:Organization)-[:BELONGS_TO_ORG_GROUP]->(og:OrganizationGroup)
+        WITH collect(DISTINCT og) as contract_org_groups
+        MATCH (o2:Organization)-[:ORG_HAS_LICENSE]->(l:LicenseRecord)
+        MATCH (o2)-[:BELONGS_TO_ORG_GROUP]->(og2:OrganizationGroup)
+        WITH contract_org_groups, collect(DISTINCT og2) as license_org_groups
+        WITH contract_org_groups, license_org_groups,
+             [x IN contract_org_groups WHERE x IN license_org_groups] as overlap
+        RETURN size(contract_org_groups) as vendor_count,
+               size(license_org_groups) as license_org_count,
+               size(overlap) as overlap_count
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query).single()
+                if result and result['vendor_count'] > 0:
+                    stats['org_source_overlap'] = {
+                        'contract_vendor_groups': result['vendor_count'],
+                        'license_org_groups': result['license_org_count'],
+                        'org_groups_in_both': result['overlap_count'],
+                        'overlap_rate_contracts': result['overlap_count'] / result['vendor_count'] if result['vendor_count'] > 0 else 0,
+                        'overlap_rate_licenses': result['overlap_count'] / result['license_org_count'] if result['license_org_count'] > 0 else 0,
+                    }
+                    logging.info(f"  OrganizationGroup cross-source overlap: {stats['org_source_overlap']['org_groups_in_both']} groups in both")
+            except Exception as e:
+                logging.warning(f"  Could not compute org overlap: {e}")
+        
+        return stats
+    
+    # =========================================================================
+    # GRAPH STRUCTURE STATISTICS
+    # =========================================================================
+    
+    def _collect_graph_structure(self) -> Dict[str, Any]:
+        """Collect overall graph structure statistics."""
+        logging.info("\n--- Collecting GRAPH STRUCTURE statistics ---")
+        
+        stats = {
+            'node_counts': {},
+            'relationship_counts': {},
+        }
+        
+        # Node counts by label
+        query = """
+        CALL db.labels() YIELD label
+        CALL apoc.cypher.run('MATCH (n:`' + label + '`) RETURN count(n) as count', {}) YIELD value
+        RETURN label, value.count as count
+        ORDER BY value.count DESC
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query)
+                for record in result:
+                    stats['node_counts'][record['label']] = record['count']
+                logging.info(f"  Node labels: {len(stats['node_counts'])}")
+            except Exception:
+                # Fallback if APOC not available
+                query = "CALL db.labels() YIELD label RETURN label"
+                result = session.run(query)
+                for record in result:
+                    label = record['label']
+                    count_query = f"MATCH (n:`{label}`) RETURN count(n) as count"
+                    count_result = session.run(count_query).single()
+                    stats['node_counts'][label] = count_result['count'] if count_result else 0
+        
+        # Relationship counts by type
+        query = """
+        CALL db.relationshipTypes() YIELD relationshipType
+        CALL apoc.cypher.run('MATCH ()-[r:`' + relationshipType + '`]->() RETURN count(r) as count', {}) YIELD value
+        RETURN relationshipType, value.count as count
+        ORDER BY value.count DESC
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query)
+                for record in result:
+                    stats['relationship_counts'][record['relationshipType']] = record['count']
+                logging.info(f"  Relationship types: {len(stats['relationship_counts'])}")
+            except Exception:
+                # Fallback
+                query = "CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType"
+                result = session.run(query)
+                for record in result:
+                    rel_type = record['relationshipType']
+                    count_query = f"MATCH ()-[r:`{rel_type}`]->() RETURN count(r) as count"
+                    count_result = session.run(count_query).single()
+                    stats['relationship_counts'][rel_type] = count_result['count'] if count_result else 0
+        
+        return stats
+    
+    # =========================================================================
+    # HELPER METHODS
+    # =========================================================================
+    
+    def _get_top_values(self, label: str, property: str, limit: int = 50) -> List[Tuple[str, int]]:
+        """Get top values for a property with their frequencies."""
+        query = f"""
+        MATCH (n:{label})
+        WHERE n.{property} IS NOT NULL AND n.{property} <> ''
+        RETURN n.{property} as value, count(*) as freq
+        ORDER BY freq DESC
+        LIMIT $limit
+        """
+        
+        results = []
+        with self.driver.session(database=self.database) as session:
+            try:
+                for record in session.run(query, {'limit': limit}):
+                    results.append((record['value'], record['freq']))
+            except Exception:
+                pass  # Property might not exist
+        
+        return results
+    
+    def _get_null_rates(self, label: str, properties: List[str]) -> Dict[str, float]:
+        """Get null rates for specified properties."""
+        null_rates = {}
+        
+        # First get total count
+        query = f"MATCH (n:{label}) RETURN count(n) as total"
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query).single()
+                total = result['total'] if result else 0
+            except Exception:
+                return null_rates
+        
+        if total == 0:
+            return null_rates
+        
+        for prop in properties:
+            query = f"""
+            MATCH (n:{label})
+            WHERE n.{prop} IS NULL OR n.{prop} = ''
+            RETURN count(n) as null_count
+            """
+            with self.driver.session(database=self.database) as session:
+                try:
+                    result = session.run(query).single()
+                    null_count = result['null_count'] if result else 0
+                    null_rates[prop] = null_count / total
+                except Exception:
+                    pass  # Property might not exist
+        
         return null_rates
     
-    def _get_similarity_distribution(self) -> Dict[str, Any]:
-        """
-        Get distribution of similarity scores on IS_SIMILAR_TO edges.
+    def _compute_size_distribution(self, sizes: List[int]) -> Dict[str, Any]:
+        """Compute size distribution buckets."""
+        if not sizes:
+            return {}
         
-        Helps calibrate synthetic edge generation.
-        """
-        query = """
-        MATCH ()-[r:IS_SIMILAR_TO]->()
-        WITH r.score as score
-        RETURN 
-            count(*) as total_edges,
-            avg(score) as avg_score,
-            min(score) as min_score,
-            max(score) as max_score,
-            percentileCont(score, 0.25) as p25,
-            percentileCont(score, 0.5) as median,
-            percentileCont(score, 0.75) as p75
-        """
-        
-        with self.driver.session(database=self.database) as session:
-            result = session.run(query).single()
-            
-            if result and result['total_edges']:
-                distribution = {
-                    'total_edges': result['total_edges'],
-                    'avg_score': result['avg_score'],
-                    'min_score': result['min_score'],
-                    'max_score': result['max_score'],
-                    'p25': result['p25'],
-                    'median': result['median'],
-                    'p75': result['p75'],
-                }
-            else:
-                distribution = {'total_edges': 0}
-        
-        # Also get bucketed distribution
-        bucket_query = """
-        MATCH ()-[r:IS_SIMILAR_TO]->()
-        WITH r.score as score
-        RETURN 
-            CASE 
-                WHEN score >= 0.95 THEN '0.95-1.0'
-                WHEN score >= 0.90 THEN '0.90-0.95'
-                WHEN score >= 0.85 THEN '0.85-0.90'
-                WHEN score >= 0.80 THEN '0.80-0.85'
-                WHEN score >= 0.75 THEN '0.75-0.80'
-                WHEN score >= 0.70 THEN '0.70-0.75'
-                ELSE '<0.70'
-            END as bucket,
-            count(*) as count
-        ORDER BY bucket DESC
-        """
-        
-        distribution['buckets'] = {}
-        with self.driver.session(database=self.database) as session:
-            for record in session.run(bucket_query):
-                distribution['buckets'][record['bucket']] = record['count']
-        
-        logging.info(f"  Similarity: {distribution.get('total_edges', 0)} edges, "
-                     f"avg={distribution.get('avg_score', 0):.3f}")
-        return distribution
-    
-    def _get_name_token_distribution(self) -> Dict[int, int]:
-        """
-        Get distribution of word counts in fullName.
-        
-        Affects full-text search behavior.
-        """
-        query = """
-        MATCH (pr:PersonRecord)
-        WHERE pr.fullName IS NOT NULL AND pr.fullName <> '' AND pr.fullName <> ' '
-        WITH size(split(trim(pr.fullName), ' ')) as token_count
-        RETURN token_count, count(*) as freq
-        ORDER BY token_count
-        """
-        
-        distribution = {}
-        with self.driver.session(database=self.database) as session:
-            for record in session.run(query):
-                distribution[record['token_count']] = record['freq']
-        
-        logging.info(f"  Name tokens: {distribution}")
-        return distribution
-    
-    def to_synthetic_generator_format(self) -> Dict[str, Any]:
-        """
-        Convert collected diagnostics to format expected by SyntheticDataGenerator.
-        
-        Maps to the structure expected in synthetic_data_generator.py
-        """
-        if not self.synthetic_config:
-            self.collect_for_synthetic_generation()
-        
-        # Build format expected by SyntheticDataGenerator
-        return {
-            'entity_resolution': {
-                'cluster_sizes': self.synthetic_config.get('cluster_size_distribution', []),
-                'common_first_names': self.synthetic_config.get('common_names', {}).get('first_names', []),
-                'common_last_names': self.synthetic_config.get('common_names', {}).get('last_names', []),
-                'cross_source_clusters': self.synthetic_config.get('cross_source_metrics', {}).get('cross_source_entities', 0),
-                'same_source_clusters': self.synthetic_config.get('cross_source_metrics', {}).get('single_source_entities', 0),
-                'avg_similarity_score': self.synthetic_config.get('similarity_score_distribution', {}).get('avg_score', 0.75),
-                'name_token_count_distribution': self.synthetic_config.get('name_token_distribution', {}),
-            },
-            'data_quality': {
-                'records_with_first_name': 1.0 - self.synthetic_config.get('null_rates', {}).get('firstName', 0),
-                'records_with_last_name': 1.0 - self.synthetic_config.get('null_rates', {}).get('lastName', 0),
-                'records_with_middle_name': 1.0 - self.synthetic_config.get('null_rates', {}).get('middleName', 0),
-                'records_with_employer_id': 1.0 - self.synthetic_config.get('null_rates', {}).get('employerId', 0),
-                'records_with_title': 1.0 - self.synthetic_config.get('null_rates', {}).get('title', 0),
-                'records_with_valid_fullname': 1.0 - self.synthetic_config.get('null_rates', {}).get('fullName', 0),
-            },
-            'graph_structure': {
-                'records_per_source': self.synthetic_config.get('cross_source_metrics', {}).get('records_per_source', {}),
-            },
-            # Include raw data for reference
-            '_raw': self.synthetic_config,
+        distribution = {
+            'size_1': sum(1 for s in sizes if s == 1),
+            'size_2': sum(1 for s in sizes if s == 2),
+            'size_3': sum(1 for s in sizes if s == 3),
+            'size_4_5': sum(1 for s in sizes if 4 <= s <= 5),
+            'size_6_10': sum(1 for s in sizes if 6 <= s <= 10),
+            'size_11_plus': sum(1 for s in sizes if s > 10),
         }
+        
+        total = len(sizes)
+        distribution['percentages'] = {
+            k: v / total for k, v in distribution.items() if k != 'percentages'
+        }
+        
+        return distribution
+    
+    # =========================================================================
+    # LEGACY FORMAT (backward compatibility with synthetic_data_generator.py)
+    # =========================================================================
+    
+    def _build_legacy_format(self) -> Dict[str, Any]:
+        """Build legacy entity_resolution format for backward compatibility."""
+        people = self.diagnostics.get('people', {})
+        
+        return {
+            'cluster_sizes': people.get('clustering', {}).get('sizes', []),
+            'common_names': {
+                'first_names': people.get('names', {}).get('first_names', []),
+                'last_names': people.get('names', {}).get('last_names', []),
+            },
+            'cross_source_metrics': people.get('cross_source', {}),
+        }
+    
+    def _build_legacy_data_quality(self) -> Dict[str, Any]:
+        """Build legacy data_quality format for backward compatibility."""
+        people = self.diagnostics.get('people', {})
+        null_rates = people.get('null_rates', {})
+        
+        return {
+            'records_with_first_name': 1.0 - null_rates.get('firstName', 0),
+            'records_with_last_name': 1.0 - null_rates.get('lastName', 0),
+            'records_with_middle_name': 1.0 - null_rates.get('middleName', 0),
+            'records_with_employer_id': 1.0 - null_rates.get('employerId', 0),
+        }
+    
+    # =========================================================================
+    # OUTPUT METHODS
+    # =========================================================================
     
     def save_to_json(self, filepath: str):
         """Save diagnostics to JSON file."""
-        output = self.to_synthetic_generator_format()
+        if not self.diagnostics:
+            self.collect_all()
         
         with open(filepath, 'w') as f:
-            json.dump(output, f, indent=2, default=str)
+            json.dump(self.diagnostics, f, indent=2, default=str)
         
         logging.info(f"Diagnostics saved to {filepath}")
     
     def print_summary(self):
         """Print human-readable summary."""
-        if not self.synthetic_config:
-            self.collect_for_synthetic_generation()
+        if not self.diagnostics:
+            self.collect_all()
         
         print("\n" + "=" * 70)
-        print("DIAGNOSTICS FOR SYNTHETIC DATA GENERATION")
-        print("(Extends your import_profiler.py metrics)")
+        print("GRAPH DIAGNOSTICS SUMMARY")
         print("=" * 70)
         
-        # Cluster distribution
-        sizes = self.synthetic_config.get('cluster_size_distribution', [])
-        if sizes:
-            print(f"\nCluster Size Distribution:")
-            print(f"  Total clusters: {len(sizes)}")
-            print(f"  Singletons: {sum(1 for s in sizes if s == 1)} ({sum(1 for s in sizes if s == 1)/len(sizes):.1%})")
-            print(f"  Range: [{min(sizes)}, {max(sizes)}]")
+        # People
+        people = self.diagnostics.get('people', {})
+        print(f"\nPEOPLE:")
+        print(f"  PersonRecords: {people.get('records', {}).get('total', 0):,}")
+        print(f"  Person entities: {people.get('entities', {}).get('total', 0):,}")
+        print(f"  Singleton rate: {people.get('clustering', {}).get('singleton_rate', 0):.1%}")
+        print(f"  Cross-source ratio: {people.get('cross_source', {}).get('cross_source_ratio', 0):.1%}")
         
-        # Names
-        names = self.synthetic_config.get('common_names', {})
+        names = people.get('names', {})
         if names.get('first_names'):
-            top3 = [n for n, _ in names['first_names'][:3]]
-            print(f"\nTop First Names: {', '.join(top3)}")
+            print(f"  Top first names: {[n for n,_ in names['first_names'][:5]]}")
         if names.get('last_names'):
-            top3 = [n for n, _ in names['last_names'][:3]]
-            print(f"Top Last Names: {', '.join(top3)}")
+            print(f"  Top last names: {[n for n,_ in names['last_names'][:5]]}")
         
-        # Cross-source
-        cross = self.synthetic_config.get('cross_source_metrics', {})
-        print(f"\nCross-Source Ratio: {cross.get('cross_source_ratio', 0):.1%}")
-        print(f"Records per Source: {cross.get('records_per_source', {})}")
+        # Organizations
+        orgs = self.diagnostics.get('organizations', {})
+        print(f"\nORGANIZATIONS:")
+        for label, count in orgs.get('records', {}).items():
+            print(f"  {label}: {count:,}")
+        if orgs.get('dba_variation_rate'):
+            print(f"  DBA variation rate: {orgs['dba_variation_rate']:.1%}")
         
-        # Null rates
-        nulls = self.synthetic_config.get('null_rates', {})
-        print(f"\nNull Rates:")
-        for attr, rate in nulls.items():
-            print(f"  {attr}: {rate:.1%}")
+        # Contracts
+        contracts = self.diagnostics.get('contracts', {})
+        contract_count = contracts.get('records', {}).get('Contract', 0) or contracts.get('records', {}).get('ContractRecord', 0)
+        if contract_count > 0:
+            print(f"\nCONTRACTS:")
+            for label, count in contracts.get('records', {}).items():
+                print(f"  {label}: {count:,}")
+            print(f"  Unique vendors: {contracts.get('vendors', {}).get('unique_count', 0):,}")
+            cpv = contracts.get('vendors', {}).get('contracts_per_vendor', {})
+            if cpv:
+                print(f"  Contracts/vendor: mean={cpv.get('mean', 0):.1f}, max={cpv.get('max', 0)}")
         
-        # Similarity
-        sim = self.synthetic_config.get('similarity_score_distribution', {})
-        print(f"\nSimilarity Edges: {sim.get('total_edges', 0)}")
-        print(f"  Avg Score: {sim.get('avg_score', 0):.3f}")
+        # Licenses
+        licenses = self.diagnostics.get('licenses', {})
+        if licenses.get('records', {}).get('total', 0) > 0:
+            print(f"\nLICENSES:")
+            print(f"  Total: {licenses['records']['total']:,}")
+            print(f"  Unique orgs: {licenses.get('organizations', {}).get('unique_count', 0):,}")
+            lpo = licenses.get('organizations', {}).get('licenses_per_org', {})
+            if lpo:
+                print(f"  Licenses/org: mean={lpo.get('mean', 0):.1f}, max={lpo.get('max', 0)}")
+            if licenses.get('organizations', {}).get('dba_variation_rate'):
+                print(f"  DBA variation rate: {licenses['organizations']['dba_variation_rate']:.1%}")
+        
+        # Cross-entity
+        cross = self.diagnostics.get('cross_entity', {})
+        print(f"\nCROSS-ENTITY:")
+        if cross.get('person_to_org', {}).get('employer_coverage_rate'):
+            print(f"  Person->Org coverage: {cross['person_to_org']['employer_coverage_rate']:.1%}")
+        if cross.get('person_to_org', {}).get('explicit_relationships', {}).get('total'):
+            print(f"  WORKS_FOR_ORG relationships: {cross['person_to_org']['explicit_relationships']['total']:,}")
+        if cross.get('contract_to_org', {}).get('total_relationships'):
+            print(f"  ContractRecord->Org (HAS_VENDOR): {cross['contract_to_org']['total_relationships']:,}")
+        if cross.get('license_to_org', {}).get('total_relationships'):
+            print(f"  Org->License relationships: {cross['license_to_org']['total_relationships']:,}")
+        if cross.get('org_source_overlap', {}).get('org_groups_in_both'):
+            print(f"  Contract/License OrgGroup overlap: {cross['org_source_overlap']['org_groups_in_both']} groups in both")
+        
+        # Graph structure
+        structure = self.diagnostics.get('graph_structure', {})
+        print(f"\nGRAPH STRUCTURE:")
+        print(f"  Node types: {len(structure.get('node_counts', {}))}")
+        print(f"  Relationship types: {len(structure.get('relationship_counts', {}))}")
+        
+        total_nodes = sum(structure.get('node_counts', {}).values())
+        total_rels = sum(structure.get('relationship_counts', {}).values())
+        print(f"  Total nodes: {total_nodes:,}")
+        print(f"  Total relationships: {total_rels:,}")
         
         print("=" * 70)
-
-
-# =============================================================================
-# INTEGRATION WITH YOUR PROFILER
-# =============================================================================
-
-def collect_after_import(profiled_importer, driver, database: str) -> Dict[str, Any]:
-    """
-    Convenience function to collect diagnostics after running your profiled import.
-    
-    Usage:
-        # After your normal profiled import completes:
-        from mlops_evaluation.graph_diagnostics import collect_after_import
-        
-        importer = ChicagoPeopleImporter()
-        importer.import_data(owners_file)
-        
-        # Collect diagnostics for synthetic generation
-        diagnostics = collect_after_import(importer, driver, "chicago")
-    
-    Args:
-        profiled_importer: Your ProfiledChicagoImporter instance (after import)
-        driver: Neo4j driver
-        database: Database name
-        
-    Returns:
-        Combined diagnostics (your entity_metrics + synthetic data config)
-    """
-    # Get your existing metrics
-    existing_metrics = getattr(profiled_importer, 'entity_metrics', {})
-    
-    # Collect additional diagnostics
-    diagnostics = SyntheticDataDiagnostics(driver, database)
-    diagnostics.collect_for_synthetic_generation(existing_entity_metrics=existing_metrics)
-    
-    return diagnostics.to_synthetic_generator_format()
 
 
 # =============================================================================
@@ -481,23 +846,34 @@ if __name__ == "__main__":
     import argparse
     
     parser = argparse.ArgumentParser(
-        description="Collect diagnostics for synthetic data generation"
+        description="Collect diagnostics from full Knowledge Graph for synthetic data generation"
     )
-    parser.add_argument('--uri', default='bolt://localhost:7687')
-    parser.add_argument('--user', default='neo4j')
-    parser.add_argument('--password', required=True)
-    parser.add_argument('--database', default='chicago')
-    parser.add_argument('--output', default='diagnostics/synthetic_config.json')
+    parser.add_argument('--uri', default='bolt://localhost:7687',
+                        help='Neo4j URI')
+    parser.add_argument('--user', default='neo4j',
+                        help='Neo4j username')
+    parser.add_argument('--password', required=True,
+                        help='Neo4j password')
+    parser.add_argument('--database', default='neo4j',
+                        help='Database name')
+    parser.add_argument('--output', default='diagnostics/graph_diagnostics.json',
+                        help='Output JSON file path')
     
     args = parser.parse_args()
     
     from neo4j import GraphDatabase
+    import os
     
+    # Create output directory if needed
+    os.makedirs(os.path.dirname(args.output) or '.', exist_ok=True)
+    
+    # Connect and collect
     driver = GraphDatabase.driver(args.uri, auth=(args.user, args.password))
     
-    diagnostics = SyntheticDataDiagnostics(driver, args.database)
-    diagnostics.collect_for_synthetic_generation()
-    diagnostics.print_summary()
-    diagnostics.save_to_json(args.output)
-    
-    driver.close()
+    try:
+        collector = GraphDiagnosticsCollector(driver, args.database)
+        collector.collect_all()
+        collector.print_summary()
+        collector.save_to_json(args.output)
+    finally:
+        driver.close()
