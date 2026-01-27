@@ -10,6 +10,7 @@ UPDATES from original:
 - Evaluates both entity types against ground truth
 - Tracks cross-entity relationship quality
 - Includes heap profiling fix
+- UPDATED: Uses consolidated profilers package
 
 Workflow:
 1. Load synthetic data (PersonRecords + OrgRecords)
@@ -466,18 +467,8 @@ class IntegratedExperimentRunner:
         database_ref = self.config.neo4j_database
         enable_wandb_ref = self.config.enable_wandb
         
-        # Add parent directory to path so we can import from sibling 'profiling' folder
-        import sys
-        from pathlib import Path
-        parent_dir = str(Path(__file__).resolve().parent.parent)
-        if parent_dir not in sys.path:
-            sys.path.insert(0, parent_dir)
-        
-        # Import profiler from profiling package (sibling folder)
-        try:
-            from profiling.import_profiler_extended import ProfiledChicagoImporter
-        except ImportError:
-            from profiling.import_profiler import ProfiledChicagoImporter
+        # UPDATED: Import profiler from consolidated profilers package
+        from profilers import ProfiledImporterMixin as ProfiledChicagoImporter
         
         class ProfiledSyntheticImporter(ProfiledChicagoImporter, BaseSyntheticImporter):
             """Synthetic importer with full profiling capabilities."""
@@ -501,6 +492,109 @@ class IntegratedExperimentRunner:
     # =========================================================================
     # PROCESSING
     # =========================================================================
+    
+    def _extract_profiler_metrics(self, day_result: IntegratedDayResult):
+        """Extract profiler metrics from importer and populate day_result.
+        
+        Splits metrics by entity type based on step name prefixes:
+        - Steps containing 'org' -> org_result
+        - Steps containing 'person' -> person_result
+        - Cross-entity steps are included in both totals
+        
+        Also copies decision fields from parent to entity results.
+        """
+        
+        # === COPY DECISION FIELDS TO ENTITY RESULTS ===
+        if day_result.org_result:
+            day_result.org_result.update_decision = day_result.update_decision
+            day_result.org_result.clustering_algorithm = day_result.clustering_algorithm
+            day_result.org_result.decision_reason = day_result.decision_reason
+        
+        if day_result.person_result:
+            day_result.person_result.update_decision = day_result.update_decision
+            day_result.person_result.clustering_algorithm = day_result.clustering_algorithm
+            day_result.person_result.decision_reason = day_result.decision_reason
+        
+        # === EXTRACT PROFILER METRICS ===
+        if not (hasattr(self.importer, 'profiler') and self.importer.profiler):
+            return
+        
+        try:
+            report = self.importer.profiler.get_report()
+            all_steps = report.steps
+            
+            # Separate steps by entity type
+            org_steps = [s for s in all_steps if 'org' in s.step_name.lower()]
+            person_steps = [s for s in all_steps if 'person' in s.step_name.lower()]
+            cross_entity_steps = [s for s in all_steps if 'cross_entity' in s.step_name.lower()]
+            
+            # Helper function to compute metrics for a set of steps
+            def compute_metrics_for_steps(steps):
+                if not steps:
+                    return {
+                        'duration_sec': 0,
+                        'peak_memory_mb': 0,
+                        'step_count': 0,
+                        'failed_steps': 0,
+                        'step_timings': {},
+                        'heap_used_initial_mb': 0,
+                        'heap_used_peak_mb': 0,
+                        'heap_used_delta_mb': 0,
+                    }
+                
+                return {
+                    'duration_sec': sum(s.duration_sec for s in steps),
+                    'peak_memory_mb': max(s.memory.memory_rss_peak_mb for s in steps),
+                    'step_count': len(steps),
+                    'failed_steps': sum(1 for s in steps if not s.success),
+                    'step_timings': {s.step_name: s.duration_sec for s in steps},
+                    # Neo4j metrics: initial from first step, peak from max, delta computed
+                    'heap_used_initial_mb': steps[0].neo4j.heap_used_start_mb if steps[0].neo4j.heap_used_start_mb > 0 else 0,
+                    'heap_used_peak_mb': max((s.neo4j.heap_used_peak_mb for s in steps), default=0),
+                    'heap_used_delta_mb': (
+                        steps[-1].neo4j.heap_used_end_mb - steps[0].neo4j.heap_used_start_mb
+                        if steps[0].neo4j.heap_used_start_mb > 0 else 0
+                    ),
+                }
+            
+            # Compute metrics for each entity type (include cross-entity in both)
+            org_metrics = compute_metrics_for_steps(org_steps + cross_entity_steps)
+            person_metrics = compute_metrics_for_steps(person_steps + cross_entity_steps)
+            
+            # Apply to org result
+            if day_result.org_result:
+                day_result.org_result.duration_sec = org_metrics['duration_sec']
+                day_result.org_result.peak_memory_mb = org_metrics['peak_memory_mb']
+                day_result.org_result.step_count = org_metrics['step_count']
+                day_result.org_result.failed_steps = org_metrics['failed_steps']
+                day_result.org_result.step_timings = org_metrics['step_timings']
+                day_result.org_result.heap_used_initial_mb = org_metrics['heap_used_initial_mb']
+                day_result.org_result.heap_used_peak_mb = org_metrics['heap_used_peak_mb']
+                day_result.org_result.heap_used_delta_mb = org_metrics['heap_used_delta_mb']
+            
+            # Apply to person result
+            if day_result.person_result:
+                day_result.person_result.duration_sec = person_metrics['duration_sec']
+                day_result.person_result.peak_memory_mb = person_metrics['peak_memory_mb']
+                day_result.person_result.step_count = person_metrics['step_count']
+                day_result.person_result.failed_steps = person_metrics['failed_steps']
+                day_result.person_result.step_timings = person_metrics['step_timings']
+                day_result.person_result.heap_used_initial_mb = person_metrics['heap_used_initial_mb']
+                day_result.person_result.heap_used_peak_mb = person_metrics['heap_used_peak_mb']
+                day_result.person_result.heap_used_delta_mb = person_metrics['heap_used_delta_mb']
+            
+            # Log extracted metrics
+            logging.info(f"  Profiler (org): duration={org_metrics['duration_sec']:.2f}s, "
+                        f"steps={org_metrics['step_count']}, "
+                        f"peak_memory={org_metrics['peak_memory_mb']:.1f}MB")
+            logging.info(f"  Profiler (person): duration={person_metrics['duration_sec']:.2f}s, "
+                        f"steps={person_metrics['step_count']}, "
+                        f"peak_memory={person_metrics['peak_memory_mb']:.1f}MB")
+            
+        except Exception as e:
+            logging.warning(f"Could not extract profiler metrics: {e}")
+            import traceback
+            traceback.print_exc()
     
     def _process_day(
         self,
@@ -618,6 +712,9 @@ class IntegratedExperimentRunner:
                 import traceback
                 traceback.print_exc()
         
+        # === EXTRACT PROFILER METRICS ===
+        self._extract_profiler_metrics(day_result)
+        
         # === CROSS-ENTITY LINKS ===
         if self.config.process_cross_entity and stats.get('cross_entity_links', 0) > 0:
             day_result.cross_entity_links_created = stats.get('cross_entity_links', 0)
@@ -672,7 +769,7 @@ class IntegratedExperimentRunner:
             result.clusters_created = stats.get('org_clusters_created', 0)
         else:
             # Person - data already imported with org, just record stats
-            stats = self.self.importer.import_stats
+            stats = self.importer.import_stats
             result.records_processed = stats.get('person_records_imported', 0)
             result.similarity_relationships = stats.get('person_similarity_relationships', 0)
             result.clusters_created = stats.get('person_clusters_created', 0)

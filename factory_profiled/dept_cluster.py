@@ -1,11 +1,14 @@
-def manual_match_factory_profiled(base_importer_cls, backend: str):
-    """
-    Profiled version of manual_match_factory (Department Clustering)
-    """
-    import logging
-    from profiling.import_profiler import ProfiledChicagoImporter
+"""
+Chicago Department Clustering - Profiled Version
+"""
 
-    class ManualDepartmentMatcher(ProfiledChicagoImporter, base_importer_cls):
+
+def manual_match_factory_profiled(base_importer_cls, backend: str):
+    """Profiled version of manual_match_factory (Department Clustering)"""
+    import logging
+    from profilers import ProfiledImporterMixin
+
+    class ManualDepartmentMatcher(ProfiledImporterMixin, base_importer_cls):
         def __init__(self):
             super().__init__()
             self.backend = backend
@@ -82,7 +85,6 @@ def manual_match_factory_profiled(base_importer_cls, backend: str):
                     }
             logging.info(f"Expanded {pair_count} department pairs from manual matching rules")
 
-
         def create_manual_similarity_relationships(self):
             query = """
             UNWIND $batch as item
@@ -137,8 +139,8 @@ def manual_match_factory_profiled(base_importer_cls, backend: str):
         def create_record_clusters(self):
             query = """
             CALL apoc.periodic.iterate(
-                \"MATCH (n:Department) RETURN DISTINCT n.componentId as id\",
-                \"MERGE (n:DepartmentGroup {clusterId: id})\",
+                "MATCH (n:Department) RETURN DISTINCT n.componentId as id",
+                "MERGE (n:DepartmentGroup {clusterId: id})",
                 {batchSize:10000})
             YIELD batches, total RETURN batches, total
             """
@@ -263,6 +265,7 @@ def manual_match_factory_profiled(base_importer_cls, backend: str):
             self._finalize_profiling()
 
     return ManualDepartmentMatcher
+
 
 if __name__ == '__main__':
     from util.cli_entry import run_backend_importer

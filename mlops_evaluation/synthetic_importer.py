@@ -4,7 +4,7 @@ Integrated Synthetic Data Importer
 Updated to support output from integrated_synthetic_generator.py:
 - PersonRecord nodes (from synthetic_person_records.csv)
 - Organization nodes (from synthetic_org_records.csv)  
-- Cross-entity relationships (Person â†’ Organization via employerId)
+- Cross-entity relationships (Person → Organization via employerId)
 
 Two import modes:
 1. Full import (day 0) - imports all records and creates clusters
@@ -70,6 +70,26 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                 'org_clusters_created': 0,
                 'cross_entity_links': 0,
             }
+        
+        # =====================================================================
+        # PROFILER HELPER METHODS
+        # =====================================================================
+        
+        def _safe_track_step_start(self, step_name: str):
+            """Safely call _track_step_start if available (from ProfiledImporterMixin)."""
+            if hasattr(self, '_track_step_start'):
+                try:
+                    self._track_step_start(step_name)
+                except Exception as e:
+                    logging.debug(f"Could not track step start: {e}")
+        
+        def _safe_track_step_end(self, success: bool = True, error: Optional[str] = None):
+            """Safely call _track_step_end if available (from ProfiledImporterMixin)."""
+            if hasattr(self, '_track_step_end'):
+                try:
+                    self._track_step_end(success=success, error=error)
+                except Exception as e:
+                    logging.debug(f"Could not track step end: {e}")
         
         # =====================================================================
         # CSV READING
@@ -139,39 +159,103 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             # Step 1: Import organizations FIRST (so people can reference them)
             if org_file:
                 logging.info("\n--- Step 1: Import Organization Records ---")
-                self._import_org_records(org_file, batch_day)
                 
-                logging.info("  Creating org similarity relationships...")
-                org_sim_count = self._create_org_similarity()
-                self.import_stats['org_similarity_relationships'] = org_sim_count
+                # 1a: Import org records
+                self._safe_track_step_start("import_org_records")
+                try:
+                    self._import_org_records(org_file, batch_day)
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    raise
                 
-                logging.info("  Running org clustering...")
-                self._run_clustering(node_label="Organization", graph_name="orgCluster", use_louvain=self.use_louvain)
+                # 1b: Create org similarity
+                self._safe_track_step_start("create_org_similarity")
+                try:
+                    logging.info("  Creating org similarity relationships...")
+                    org_sim_count = self._create_org_similarity()
+                    self.import_stats['org_similarity_relationships'] = org_sim_count
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    raise
                 
-                logging.info("  Creating Organization entities...")
-                org_cluster_count = self._create_org_clusters()
-                self.import_stats['org_clusters_created'] = org_cluster_count
+                # 1c: Run org clustering
+                self._safe_track_step_start("run_org_clustering")
+                try:
+                    logging.info("  Running org clustering...")
+                    self._run_clustering(node_label="Organization", graph_name="orgCluster", use_louvain=self.use_louvain)
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    raise
+                
+                # 1d: Create org clusters
+                self._safe_track_step_start("create_org_clusters")
+                try:
+                    logging.info("  Creating Organization entities...")
+                    org_cluster_count = self._create_org_clusters()
+                    self.import_stats['org_clusters_created'] = org_cluster_count
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    raise
             
             # Step 2: Import person records
             logging.info("\n--- Step 2: Import Person Records ---")
-            self._import_person_records(person_file, batch_day)
             
-            logging.info("  Creating person similarity relationships...")
-            person_sim_count = self._create_person_similarity()
-            self.import_stats['person_similarity_relationships'] = person_sim_count
+            # 2a: Import person records
+            self._safe_track_step_start("import_person_records")
+            try:
+                self._import_person_records(person_file, batch_day)
+                self._safe_track_step_end(success=True)
+            except Exception as e:
+                self._safe_track_step_end(success=False, error=str(e))
+                raise
             
-            logging.info("  Running person clustering...")
-            self._run_clustering(node_label="PersonRecord", graph_name="personCluster", use_louvain=self.use_louvain)
+            # 2b: Create person similarity
+            self._safe_track_step_start("create_person_similarity")
+            try:
+                logging.info("  Creating person similarity relationships...")
+                person_sim_count = self._create_person_similarity()
+                self.import_stats['person_similarity_relationships'] = person_sim_count
+                self._safe_track_step_end(success=True)
+            except Exception as e:
+                self._safe_track_step_end(success=False, error=str(e))
+                raise
             
-            logging.info("  Creating Person entities...")
-            person_cluster_count = self._create_person_clusters()
-            self.import_stats['person_clusters_created'] = person_cluster_count
+            # 2c: Run person clustering
+            self._safe_track_step_start("run_person_clustering")
+            try:
+                logging.info("  Running person clustering...")
+                self._run_clustering(node_label="PersonRecord", graph_name="personCluster", use_louvain=self.use_louvain)
+                self._safe_track_step_end(success=True)
+            except Exception as e:
+                self._safe_track_step_end(success=False, error=str(e))
+                raise
             
-            # Step 3: Create cross-entity relationships (Person â†’ Organization)
+            # 2d: Create person clusters
+            self._safe_track_step_start("create_person_clusters")
+            try:
+                logging.info("  Creating Person entities...")
+                person_cluster_count = self._create_person_clusters()
+                self.import_stats['person_clusters_created'] = person_cluster_count
+                self._safe_track_step_end(success=True)
+            except Exception as e:
+                self._safe_track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 3: Create cross-entity relationships (Person → Organization)
             if org_file:
                 logging.info("\n--- Step 3: Create Cross-Entity Links ---")
-                cross_links = self._create_cross_entity_links()
-                self.import_stats['cross_entity_links'] = cross_links
+                self._safe_track_step_start("create_cross_entity_links")
+                try:
+                    cross_links = self._create_cross_entity_links()
+                    self.import_stats['cross_entity_links'] = cross_links
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    raise
             
             logging.info(f"\n{'=' * 60}")
             logging.info("IMPORT COMPLETE")
@@ -574,15 +658,39 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             """
             logging.info("Starting initial load (day 0) - People only...")
             
-            self._import_person_records_legacy(filepath, batch_day=0)
+            self._safe_track_step_start("import_person_records_legacy")
+            try:
+                self._import_person_records_legacy(filepath, batch_day=0)
+                self._safe_track_step_end(success=True)
+            except Exception as e:
+                self._safe_track_step_end(success=False, error=str(e))
+                raise
             
-            sim_count = self._create_person_similarity()
-            self.import_stats['person_similarity_relationships'] = sim_count
+            self._safe_track_step_start("create_person_similarity")
+            try:
+                sim_count = self._create_person_similarity()
+                self.import_stats['person_similarity_relationships'] = sim_count
+                self._safe_track_step_end(success=True)
+            except Exception as e:
+                self._safe_track_step_end(success=False, error=str(e))
+                raise
             
-            self._run_clustering(node_label="PersonRecord", graph_name="personCluster", use_louvain=self.use_louvain)
+            self._safe_track_step_start("run_person_clustering")
+            try:
+                self._run_clustering(node_label="PersonRecord", graph_name="personCluster", use_louvain=self.use_louvain)
+                self._safe_track_step_end(success=True)
+            except Exception as e:
+                self._safe_track_step_end(success=False, error=str(e))
+                raise
             
-            cluster_count = self._create_person_clusters()
-            self.import_stats['person_clusters_created'] = cluster_count
+            self._safe_track_step_start("create_person_clusters")
+            try:
+                cluster_count = self._create_person_clusters()
+                self.import_stats['person_clusters_created'] = cluster_count
+                self._safe_track_step_end(success=True)
+            except Exception as e:
+                self._safe_track_step_end(success=False, error=str(e))
+                raise
             
             logging.info(f"Initial load complete: {self.import_stats}")
             return self.import_stats
@@ -668,7 +776,7 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             return clusters
         
         def get_cross_entity_links(self) -> Dict[str, str]:
-            """Get Personâ†’Organization links."""
+            """Get Person→Organization links."""
             links = {}
             
             query = """

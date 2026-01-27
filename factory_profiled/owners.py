@@ -1,17 +1,23 @@
+"""
+Chicago Owners (Business Owners) Importer - Profiled Version
+"""
+
+
 def chi_people_importer_factory_profiled(base_importer_cls, backend: str):
-    """
-    Profiled version of Owners Importer
-    """
+    """Profiled version of Owners Importer"""
     import logging
-    from profiling.import_profiler import ProfiledChicagoImporter
+    from profilers import ProfiledImporterMixin
     
-    class ChicagoPeopleImporter(ProfiledChicagoImporter, base_importer_cls):
+    class ChicagoPeopleImporter(ProfiledImporterMixin, base_importer_cls):
         
         def __init__(self):
             super().__init__()
             self.backend = backend
-            # Initialize profiling
-            self._init_profiler("ChicagoPeopleImporter", enable_wandb=True)
+            self._init_profiler(
+                "ChicagoPeopleImporter",
+                enable_wandb=True,
+                entity_type="person"
+            )
 
         @staticmethod
         def get_csv_size(owners_file, encoding="utf-8"):
@@ -67,14 +73,8 @@ def chi_people_importer_factory_profiled(base_importer_cls, backend: str):
             """
             size = self.get_csv_size(owners_file)
             
-            # Track record count
             self._track_csv_load(owners_file, size, "owners")
-            
-            # Batch store person records
             self.batch_store(import_people_records_query, self.get_rows(owners_file), size=size)
-            
-            # Track created records (estimate - you could make batch_store return count)
-            # Should be updated in some way
             self._track_person_records("owners", size, 0)
         
         def import_data(self, owners_file):
@@ -102,6 +102,7 @@ def chi_people_importer_factory_profiled(base_importer_cls, backend: str):
             self._finalize_profiling()
 
     return ChicagoPeopleImporter
+
 
 if __name__ == '__main__':
     from util.cli_entry import run_backend_importer

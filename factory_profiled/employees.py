@@ -1,16 +1,23 @@
-def chi_employees_importer_factory_profiled(base_importer_cls, backend: str):
-    """
-    Profiled version of chi_employees_importer_factory
-    """
-    import logging
-    from profiling.import_profiler import ProfiledChicagoImporter
+"""
+Chicago Employees Importer - Profiled Version
+"""
 
-    class ChicagoEmployeesImporter(ProfiledChicagoImporter, base_importer_cls):
+
+def chi_employees_importer_factory_profiled(base_importer_cls, backend: str):
+    """Profiled version of chi_employees_importer_factory"""
+    import logging
+    from profilers import ProfiledImporterMixin
+
+    class ChicagoEmployeesImporter(ProfiledImporterMixin, base_importer_cls):
         
         def __init__(self):
             super().__init__()
             self.backend = backend
-            self._init_profiler("ChicagoEmployeesImporter", enable_wandb=True)
+            self._init_profiler(
+                "ChicagoEmployeesImporter",
+                enable_wandb=True,
+                entity_type="person"
+            )
 
         @staticmethod
         def get_csv_size(employees_file, encoding="utf-8"):
@@ -112,6 +119,7 @@ def chi_employees_importer_factory_profiled(base_importer_cls, backend: str):
             self._finalize_profiling()
 
     return ChicagoEmployeesImporter
+
 
 if __name__ == '__main__':
     from util.cli_entry import run_backend_importer

@@ -1,11 +1,14 @@
-def chi_contracts_importer_factory_profiled(base_importer_cls, backend: str):
-    """
-    Profiled version of chi_contracts_importer_factory
-    """
-    import logging
-    from profiling.import_profiler_extended import ProfiledChicagoImporter
+"""
+Chicago Contracts Importer - Profiled Version
+"""
 
-    class ChicagoContractsImporter(ProfiledChicagoImporter, base_importer_cls):
+
+def chi_contracts_importer_factory_profiled(base_importer_cls, backend: str):
+    """Profiled version of chi_contracts_importer_factory"""
+    import logging
+    from profilers import ProfiledImporterMixin
+
+    class ChicagoContractsImporter(ProfiledImporterMixin, base_importer_cls):
         def __init__(self):
             super().__init__()
             self.backend = backend
@@ -184,6 +187,7 @@ def chi_contracts_importer_factory_profiled(base_importer_cls, backend: str):
             self._finalize_profiling()
 
     return ChicagoContractsImporter
+
 
 if __name__ == '__main__':
     from util.cli_entry import run_backend_importer

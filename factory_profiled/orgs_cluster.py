@@ -1,11 +1,14 @@
+"""
+Chicago Organization Clustering (Entity Resolution) - Profiled Version
+"""
+
+
 def chi_orgs_similarity_factory_profiled(base_importer_cls, backend: str):
-    """
-    Profiled version of chi_orgs_similarity_factory (Organization Clustering)
-    """
+    """Profiled version of chi_orgs_similarity_factory (Organization Clustering)"""
     import logging
-    from profiling.import_profiler import ProfiledChicagoImporter
+    from profilers import ProfiledImporterMixin
     
-    class ChicagoOrgsSimilarity(ProfiledChicagoImporter, base_importer_cls):
+    class ChicagoOrgsSimilarity(ProfiledImporterMixin, base_importer_cls):
         def __init__(self):
             super().__init__()
             self.backend = backend
@@ -128,8 +131,8 @@ def chi_orgs_similarity_factory_profiled(base_importer_cls, backend: str):
         def create_record_clusters(self):
             query = """
             CALL apoc.periodic.iterate(
-                \"MATCH (n:Organization) RETURN DISTINCT n.componentId as id\",
-                \"MERGE (n:OrganizationGroup {clusterId: id})\",
+                "MATCH (n:Organization) RETURN DISTINCT n.componentId as id",
+                "MERGE (n:OrganizationGroup {clusterId: id})",
                 {batchSize:10000})
             YIELD batches, total RETURN batches, total
             """
@@ -250,6 +253,7 @@ def chi_orgs_similarity_factory_profiled(base_importer_cls, backend: str):
             self._finalize_profiling()
 
     return ChicagoOrgsSimilarity
+
 
 if __name__ == '__main__':
     from util.cli_entry import run_backend_importer

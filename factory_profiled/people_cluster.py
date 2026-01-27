@@ -1,17 +1,25 @@
-def chi_people_similarity_factory_profiled(base_importer_cls, backend: str):
-    """
-    Profiled version of chi_people_similarity_factory (Entity Resolution)
-    """
-    import logging
-    from profiling.import_profiler import ProfiledChicagoImporter
+"""
+Chicago People Clustering (Entity Resolution) - Profiled Version
+"""
 
-    class ChicagoPeopleSimilarity(ProfiledChicagoImporter, base_importer_cls):
+
+def chi_people_similarity_factory_profiled(base_importer_cls, backend: str):
+    """Profiled version of chi_people_similarity_factory (Entity Resolution)"""
+    import logging
+    from profilers import ProfiledImporterMixin
+
+    class ChicagoPeopleSimilarity(ProfiledImporterMixin, base_importer_cls):
         
         def __init__(self):
             super().__init__()
             self.backend = backend
             self.batch_size = 500
-            self._init_profiler("ChicagoPeopleSimilarity", enable_wandb=True)
+            self._init_profiler(
+                "ChicagoPeopleSimilarity",
+                enable_wandb=True,
+                entity_type="person",
+                tags=["clustering", "entity-resolution", "wcc", "louvain"]
+            )
 
         def get_record_rows(self, nodes=None):
             query = """
@@ -267,7 +275,7 @@ def chi_people_similarity_factory_profiled(base_importer_cls, backend: str):
                 self._track_step_end(success=False, error=str(e))
                 raise
 
-            # Step 8: Track cluster distribution (after clusters are fully formed)
+            # Step 8: Track cluster distribution
             self._track_step_start("Analyze cluster distribution")
             try:
                 logging.info("Analyzing cluster distribution...")

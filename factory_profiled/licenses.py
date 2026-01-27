@@ -1,11 +1,14 @@
-def chi_licenses_importer_factory_profiled(base_importer_cls, backend: str):
-    """
-    Profiled version of chi_licenses_importer_factory
-    """
-    import logging
-    from profiling.import_profiler import ProfiledChicagoImporter
+"""
+Chicago Licenses Importer - Profiled Version
+"""
 
-    class ChicagoLicensesImporter(ProfiledChicagoImporter, base_importer_cls):
+
+def chi_licenses_importer_factory_profiled(base_importer_cls, backend: str):
+    """Profiled version of chi_licenses_importer_factory"""
+    import logging
+    from profilers import ProfiledImporterMixin
+
+    class ChicagoLicensesImporter(ProfiledImporterMixin, base_importer_cls):
         def __init__(self):
             super().__init__()
             self.backend = backend
@@ -227,6 +230,7 @@ def chi_licenses_importer_factory_profiled(base_importer_cls, backend: str):
             self._finalize_profiling()
 
     return ChicagoLicensesImporter
+
 
 if __name__ == '__main__':
     from util.cli_entry import run_backend_importer
