@@ -1,0 +1,654 @@
+"""
+Batch People Importer - Profiled Production Version
+
+Unified incremental importer for PersonRecord nodes from all sources (owners, employees).
+
+Data Model:
+- PersonRecord: Record layer (one per CSV row)
+- Person: Resolved entity (created via clustering)
+- Relationship: PersonRecord-[:RECORD_RESOLVED_TO]->Person
+
+Usage:
+    # Initial load
+    python batch_people.py --file data/owners.csv --mode initial --password PWD
+    
+    # Incremental update
+    python batch_people.py --file data/owners_day5.csv --mode incremental --source OWNERS --password PWD
+"""
+
+
+def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
+    """
+    Profiled factory for batch people importer.
+    
+    Follows the same pattern as:
+    - chi_people_importer_factory_profiled (owners.py)
+    - chi_employees_importer_factory_profiled (employees.py)
+    """
+    import logging
+    from profilers import ProfiledImporterMixin
+    
+    class ChicagoBatchPeopleImporter(ProfiledImporterMixin, base_importer_cls):
+        """
+        Unified batch importer for PersonRecord nodes from all sources.
+        
+        Supports both initial load and incremental updates with
+        affected-record detection and subgraph re-clustering.
+        """
+        
+        def __init__(self):
+            super().__init__()
+            self.backend = backend
+            self.batch_size = 1000
+            self.similarity_threshold = 0.695
+            self.use_louvain = True
+            
+            self._init_profiler(
+                "ChicagoBatchPeopleImporter",
+                enable_wandb=True,
+                entity_type="person",
+                tags=["batch", "incremental", "entity-resolution"]
+            )
+            
+            self.entity_metrics.update({
+                "new_records_imported": 0,
+                "affected_records": 0,
+                "disconnected_relationships": 0,
+                "orphaned_clusters_deleted": 0,
+                "new_similarity_edges": 0,
+                "clusters_created": 0,
+                "singleton_clusters": 0,
+            })
+        
+        # =====================================================================
+        # CSV READING
+        # =====================================================================
+        
+        @staticmethod
+        def get_csv_size(filepath, encoding="utf-8"):
+            import pandas as pd
+            return len(pd.read_csv(filepath, low_memory=False))
+        
+        @staticmethod
+        def get_rows(filepath, source="OWNERS"):
+            """Yield rows from CSV with source tagging."""
+            import pandas as pd
+            import numpy as np
+            
+            df = pd.read_csv(filepath, low_memory=False)
+            df['DATA_SOURCE'] = source
+            
+            if 'RECORD_ID' not in df.columns:
+                prefix = 3000000 if source == "OWNERS" else 4000000
+                df.insert(0, 'RECORD_ID', range(prefix, prefix + len(df)))
+            
+            df.replace({np.nan: None}, inplace=True)
+            
+            for _, row in df.iterrows():
+                yield row.to_dict()
+        
+        def set_constraints(self):
+            queries = [
+                "CREATE CONSTRAINT person_id IF NOT EXISTS FOR (node:Person) REQUIRE node.clusterId IS UNIQUE",
+                "CREATE CONSTRAINT person_record_id IF NOT EXISTS FOR (node:PersonRecord) REQUIRE node.id IS UNIQUE",
+                "CREATE INDEX person_record_component_id IF NOT EXISTS FOR (node:PersonRecord) ON (node.componentId)",
+                "CREATE INDEX person_record_employer_id IF NOT EXISTS FOR (node:PersonRecord) ON (node.employerId)",
+                "CREATE FULLTEXT INDEX person_record_fullName IF NOT EXISTS FOR (node:PersonRecord) ON EACH [node.fullName]"
+            ]
+            for query in queries:
+                with self._driver.session(database=self._database) as session:
+                    session.run(query)
+        
+        # =====================================================================
+        # INITIAL LOAD (Day 0)
+        # =====================================================================
+        
+        def import_initial_load(self, filepath: str, source: str = "OWNERS"):
+            """Import initial load with full clustering."""
+            logging.info("=" * 70)
+            logging.info(f"INITIAL LOAD - {source}")
+            logging.info("=" * 70)
+            
+            # Step 1: Set constraints
+            self._track_step_start("Set constraints and indexes")
+            try:
+                self.set_constraints()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 2: Import records
+            self._track_step_start(f"Import PersonRecords from {source}")
+            try:
+                self._import_person_records(filepath, source)
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 3: Create similarity
+            self._track_step_start("Create similarity relationships")
+            try:
+                self._create_all_similarity()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 4: Run clustering
+            self._track_step_start("Run clustering algorithm")
+            try:
+                self._run_full_clustering()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 5: Create Person clusters
+            self._track_step_start("Create Person entities")
+            try:
+                self._create_person_clusters()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Finalize
+            self._finalize_profiling()
+        
+        def _import_person_records(self, filepath: str, source: str):
+            """Import PersonRecord nodes from CSV with auto-detection of format."""
+            import pandas as pd
+            df_sample = pd.read_csv(filepath, nrows=1)
+            columns = df_sample.columns.tolist()
+            
+            if 'Owner First Name' in columns:
+                query = """
+                UNWIND $batch as item
+                MERGE (n:PersonRecord {id: item.RECORD_ID})
+                SET n.firstName = coalesce(item.`Owner First Name`, NULL),
+                    n.lastName = coalesce(item.`Owner Last Name`, NULL),
+                    n.middleName = coalesce(item.`Owner Middle Initial`, NULL),
+                    n.fullName = CASE
+                        WHEN trim(apoc.text.replace(
+                            coalesce(item.`Owner First Name`, '') + ' ' +
+                            coalesce(item.`Owner Middle Initial`, '') + ' ' +
+                            coalesce(item.`Owner Last Name`, ''),
+                            "\\s+", " ")) = '' THEN NULL
+                        ELSE apoc.text.capitalizeAll(toLower(trim(apoc.text.replace(
+                            coalesce(item.`Owner First Name`, '') + ' ' +
+                            coalesce(item.`Owner Middle Initial`, '') + ' ' +
+                            coalesce(item.`Owner Last Name`, ''),
+                            "\\s+", " "))))
+                    END,
+                    n.source = item.DATA_SOURCE,
+                    n.employerId = item.`Account Number`,
+                    n.title = item.Title
+                """
+            elif 'First Name' in columns:
+                query = """
+                UNWIND $batch as item
+                MERGE (n:PersonRecord {id: item.RECORD_ID})
+                SET n.firstName = coalesce(item.`First Name`, NULL),
+                    n.lastName = coalesce(item.`Last Name`, NULL),
+                    n.middleName = coalesce(item.`Middle Initial`, NULL),
+                    n.fullName = CASE
+                        WHEN trim(apoc.text.replace(
+                            coalesce(item.`First Name`, '') + ' ' +
+                            coalesce(item.`Middle Initial`, '') + ' ' +
+                            coalesce(item.`Last Name`, ''),
+                            "\\s+", " ")) = '' THEN NULL
+                        ELSE apoc.text.capitalizeAll(toLower(trim(apoc.text.replace(
+                            coalesce(item.`First Name`, '') + ' ' +
+                            coalesce(item.`Middle Initial`, '') + ' ' +
+                            coalesce(item.`Last Name`, ''),
+                            "\\s+", " "))))
+                    END,
+                    n.source = item.DATA_SOURCE,
+                    n.department = item.Department,
+                    n.jobTitle = item.`Job Title`
+                """
+            else:
+                query = """
+                UNWIND $batch as item
+                MERGE (n:PersonRecord {id: item.RECORD_ID})
+                SET n.firstName = coalesce(item.FIRST_NAME, NULL),
+                    n.lastName = coalesce(item.LAST_NAME, NULL),
+                    n.middleName = coalesce(item.MIDDLE_NAME, NULL),
+                    n.fullName = coalesce(item.FULL_NAME, NULL),
+                    n.source = item.DATA_SOURCE,
+                    n.employerId = item.EMPLOYER_ID,
+                    n.title = item.TITLE,
+                    n.trueEntityId = item.TRUE_ENTITY_ID
+                """
+            
+            size = self.get_csv_size(filepath)
+            self._track_csv_load(filepath, size, source.lower())
+            self.batch_store(query, self.get_rows(filepath, source), size=size)
+            self._track_person_records(source.lower(), size, 0)
+            self.entity_metrics["new_records_imported"] = size
+        
+        # =====================================================================
+        # INCREMENTAL UPDATE (Day N > 0)
+        # =====================================================================
+        
+        def import_incremental(self, filepath: str, source: str = "OWNERS"):
+            """Import incremental update with affected-record re-clustering."""
+            logging.info("=" * 70)
+            logging.info(f"INCREMENTAL UPDATE - {source}")
+            logging.info("=" * 70)
+            
+            # Step 1: Import new records
+            self._track_step_start("Import new records")
+            try:
+                new_count = self._import_new_records(filepath, source)
+                self.entity_metrics["new_records_imported"] = new_count
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            if new_count == 0:
+                logging.info("No new records to process")
+                self._finalize_profiling()
+                return
+            
+            # Step 2: Find affected records
+            self._track_step_start("Find affected records")
+            try:
+                affected = self._find_affected_records()
+                self.entity_metrics["affected_records"] = affected
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 3: Disconnect affected
+            self._track_step_start("Disconnect affected records")
+            try:
+                self._disconnect_affected_records()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 4: Create similarity for affected
+            self._track_step_start("Create similarity for affected")
+            try:
+                sim_count = self._create_affected_similarity()
+                self.entity_metrics["new_similarity_edges"] = sim_count
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 5: Run clustering
+            self._track_step_start("Run affected clustering")
+            try:
+                self._run_affected_clustering()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 6: Create/update clusters
+            self._track_step_start("Create/update Person entities")
+            try:
+                self._create_affected_clusters()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 7: Cleanup
+            self._track_step_start("Cleanup temporary labels")
+            try:
+                self._cleanup_labels()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            self._finalize_profiling()
+        
+        def _import_new_records(self, filepath: str, source: str) -> int:
+            """Import new records with NewRecord label."""
+            import pandas as pd
+            df_sample = pd.read_csv(filepath, nrows=1)
+            columns = df_sample.columns.tolist()
+            
+            if 'Owner First Name' in columns:
+                query = """
+                UNWIND $batch as item
+                MERGE (n:PersonRecord:NewRecord {id: item.RECORD_ID})
+                SET n.firstName = coalesce(item.`Owner First Name`, NULL),
+                    n.lastName = coalesce(item.`Owner Last Name`, NULL),
+                    n.middleName = coalesce(item.`Owner Middle Initial`, NULL),
+                    n.fullName = CASE
+                        WHEN trim(coalesce(item.`Owner First Name`, '') + ' ' +
+                                 coalesce(item.`Owner Middle Initial`, '') + ' ' +
+                                 coalesce(item.`Owner Last Name`, '')) = '' THEN NULL
+                        ELSE trim(coalesce(item.`Owner First Name`, '') + ' ' +
+                                 coalesce(item.`Owner Middle Initial`, '') + ' ' +
+                                 coalesce(item.`Owner Last Name`, ''))
+                    END,
+                    n.source = item.DATA_SOURCE,
+                    n.employerId = item.`Account Number`,
+                    n.title = item.Title,
+                    n.importedAt = datetime()
+                """
+            else:
+                query = """
+                UNWIND $batch as item
+                MERGE (n:PersonRecord:NewRecord {id: item.RECORD_ID})
+                SET n.firstName = coalesce(item.FIRST_NAME, NULL),
+                    n.lastName = coalesce(item.LAST_NAME, NULL),
+                    n.middleName = coalesce(item.MIDDLE_NAME, NULL),
+                    n.fullName = coalesce(item.FULL_NAME, NULL),
+                    n.source = item.DATA_SOURCE,
+                    n.employerId = item.EMPLOYER_ID,
+                    n.title = item.TITLE,
+                    n.trueEntityId = item.TRUE_ENTITY_ID,
+                    n.importedAt = datetime()
+                """
+            
+            size = self.get_csv_size(filepath)
+            self._track_csv_load(filepath, size, f"{source.lower()}_incremental")
+            self.batch_store(query, self.get_rows(filepath, source), size=size)
+            logging.info(f"  Imported {size:,} new records")
+            return size
+        
+        def _find_affected_records(self) -> int:
+            """Find existing records affected by new records."""
+            direct_query = """
+            MATCH (new:NewRecord)
+            WHERE new.fullName IS NOT NULL AND new.fullName <> ''
+            WITH new, new.fullName as name
+            WITH new, name, [x IN split(name, ' ') WHERE trim(x) <> '' | trim(x) + '~0.65'] as words
+            WHERE size(words) > 0
+            CALL db.index.fulltext.queryNodes('person_record_fullName', apoc.text.join(words, ' AND '))
+            YIELD node
+            WHERE node <> new AND NOT node:NewRecord
+              AND apoc.text.sorensenDiceSimilarity(name, node.fullName) > $threshold
+            SET node:AffectedPersonRecord
+            RETURN count(DISTINCT node) as direct
+            """
+            
+            cluster_query = """
+            MATCH (affected:AffectedPersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person)
+            MATCH (other:PersonRecord)-[:RECORD_RESOLVED_TO]->(p)
+            WHERE NOT other:AffectedPersonRecord AND NOT other:NewRecord
+            SET other:AffectedPersonRecord
+            RETURN count(other) as expanded
+            """
+            
+            mark_new_query = """
+            MATCH (new:NewRecord) SET new:AffectedPersonRecord RETURN count(new) as marked
+            """
+            
+            with self._driver.session(database=self._database) as session:
+                r1 = session.run(direct_query, {'threshold': self.similarity_threshold}).single()
+                direct = r1['direct'] if r1 else 0
+                
+                r2 = session.run(cluster_query).single()
+                expanded = r2['expanded'] if r2 else 0
+                
+                r3 = session.run(mark_new_query).single()
+                marked = r3['marked'] if r3 else 0
+                
+                logging.info(f"  Direct: {direct:,}, Expanded: {expanded:,}, New: {marked:,}")
+                return direct + expanded + marked
+        
+        def _disconnect_affected_records(self):
+            """Disconnect affected records from old clusters."""
+            with self._driver.session(database=self._database) as session:
+                r1 = session.run("""
+                    MATCH (pr:AffectedPersonRecord)-[r:RECORD_RESOLVED_TO]->(p:Person)
+                    DELETE r RETURN count(r) as disconnected
+                """).single()
+                self.entity_metrics["disconnected_relationships"] = r1['disconnected'] if r1 else 0
+                
+                r2 = session.run("""
+                    MATCH (p:Person) WHERE NOT (p)<-[:RECORD_RESOLVED_TO]-()
+                    DELETE p RETURN count(p) as deleted
+                """).single()
+                self.entity_metrics["orphaned_clusters_deleted"] = r2['deleted'] if r2 else 0
+                
+                logging.info(f"  Disconnected: {self.entity_metrics['disconnected_relationships']:,}")
+        
+        def _create_affected_similarity(self) -> int:
+            """Create similarity edges for affected subgraph."""
+            with self._driver.session(database=self._database) as session:
+                session.run("MATCH (pr:AffectedPersonRecord)-[r:IS_SIMILAR_TO]-() DELETE r")
+                
+                result = session.run("""
+                    MATCH (p:AffectedPersonRecord)
+                    WHERE p.fullName IS NOT NULL AND p.fullName <> ''
+                    WITH p, p.fullName as name
+                    WITH p, name, [x IN split(name, ' ') WHERE trim(x) <> '' | trim(x) + '~0.65'] as words
+                    WHERE size(words) > 0
+                    CALL db.index.fulltext.queryNodes('person_record_fullName', apoc.text.join(words, ' AND '))
+                    YIELD node
+                    WHERE node <> p AND id(node) > id(p)
+                    WITH p, node, apoc.text.sorensenDiceSimilarity(name, node.fullName) as simil
+                    WHERE simil > $threshold
+                    MERGE (p)-[r:IS_SIMILAR_TO]-(node) SET r.score = simil
+                    RETURN count(r) as created
+                """, {'threshold': self.similarity_threshold}).single()
+                
+                count = result['created'] if result else 0
+                logging.info(f"  Created {count:,} similarity edges")
+                return count
+        
+        def _run_affected_clustering(self):
+            """Run clustering on affected subgraph."""
+            graph_name = 'affectedPeopleGraph'
+            
+            try:
+                with self._driver.session(database=self._database) as session:
+                    session.run(f"CALL gds.graph.drop('{graph_name}', false)")
+            except:
+                pass
+            
+            with self._driver.session(database=self._database) as session:
+                result = session.run("""
+                    MATCH (n:AffectedPersonRecord)-[:IS_SIMILAR_TO]-() RETURN count(n) as c LIMIT 1
+                """).single()
+                if not (result and result['c'] > 0):
+                    logging.info("  No edges to cluster")
+                    return
+                
+                session.run(f"""
+                    CALL gds.graph.project('{graph_name}', 'AffectedPersonRecord',
+                    {{ IS_SIMILAR_TO: {{ orientation: 'UNDIRECTED', properties: ['score'] }} }})
+                """)
+                
+                if self.use_louvain:
+                    session.run(f"""
+                        CALL gds.louvain.stream('{graph_name}', {{ relationshipWeightProperty: 'score' }})
+                        YIELD nodeId, communityId
+                        WITH gds.util.asNode(nodeId) as n, communityId
+                        SET n.newComponentId = 'affected_' + toString(communityId) + '_' + toString(timestamp())
+                    """)
+                else:
+                    session.run(f"""
+                        CALL gds.wcc.stream('{graph_name}')
+                        YIELD nodeId, componentId
+                        WITH gds.util.asNode(nodeId) as n, componentId
+                        SET n.newComponentId = 'affected_' + toString(componentId) + '_' + toString(timestamp())
+                    """)
+                
+                session.run(f"CALL gds.graph.drop('{graph_name}', false)")
+                logging.info(f"  Ran {'Louvain' if self.use_louvain else 'WCC'} clustering")
+        
+        def _create_affected_clusters(self):
+            """Create Person entities from affected PersonRecord nodes."""
+            with self._driver.session(database=self._database) as session:
+                r1 = session.run("""
+                    MATCH (pr:AffectedPersonRecord) WHERE pr.newComponentId IS NOT NULL
+                    WITH pr.newComponentId as cid, collect(pr) as records
+                    MERGE (p:Person {clusterId: cid}) SET p.recordCount = size(records)
+                    WITH p, records UNWIND records as pr
+                    MERGE (pr)-[:RECORD_RESOLVED_TO]->(p)
+                    REMOVE pr.newComponentId
+                    RETURN count(DISTINCT p) as clusters
+                """).single()
+                clusters = r1['clusters'] if r1 else 0
+                
+                r2 = session.run("""
+                    MATCH (pr:AffectedPersonRecord)
+                    WHERE pr.newComponentId IS NULL AND NOT (pr)-[:RECORD_RESOLVED_TO]->()
+                    CREATE (p:Person {clusterId: 'singleton_' + pr.id + '_' + toString(timestamp()), recordCount: 1})
+                    CREATE (pr)-[:RECORD_RESOLVED_TO]->(p)
+                    RETURN count(p) as singletons
+                """).single()
+                singletons = r2['singletons'] if r2 else 0
+                
+                self.entity_metrics["clusters_created"] = clusters + singletons
+                self.entity_metrics["singleton_clusters"] = singletons
+                logging.info(f"  Clusters: {clusters:,}, Singletons: {singletons:,}")
+        
+        def _cleanup_labels(self):
+            """Remove temporary labels."""
+            with self._driver.session(database=self._database) as session:
+                session.run("MATCH (n:NewRecord) REMOVE n:NewRecord")
+                session.run("MATCH (n:AffectedPersonRecord) REMOVE n:AffectedPersonRecord")
+            logging.info("  Cleaned up labels")
+        
+        # =====================================================================
+        # FULL CLUSTERING HELPERS
+        # =====================================================================
+        
+        def _create_all_similarity(self):
+            """Create similarity for all PersonRecords."""
+            with self._driver.session(database=self._database) as session:
+                result = session.run("""
+                    MATCH (p:PersonRecord)
+                    WHERE p.fullName IS NOT NULL AND p.fullName <> ''
+                    WITH p, p.fullName as name
+                    WITH p, name, [x IN split(name, ' ') WHERE trim(x) <> '' | trim(x) + '~0.65'] as words
+                    WHERE size(words) > 0
+                    CALL db.index.fulltext.queryNodes('person_record_fullName', apoc.text.join(words, ' AND '))
+                    YIELD node WHERE node <> p AND id(node) > id(p)
+                    WITH p, node, apoc.text.sorensenDiceSimilarity(name, node.fullName) as simil
+                    WHERE simil > $threshold
+                    MERGE (p)-[r:IS_SIMILAR_TO]-(node) SET r.score = simil
+                    RETURN count(r) as created
+                """, {'threshold': self.similarity_threshold}).single()
+                count = result['created'] if result else 0
+                self._track_similarity_relationships(count)
+                logging.info(f"  Created {count:,} similarity edges")
+        
+        def _run_full_clustering(self):
+            """Run clustering on entire graph."""
+            graph_name = 'peopleGraph'
+            try:
+                with self._driver.session(database=self._database) as session:
+                    session.run(f"CALL gds.graph.drop('{graph_name}', false)")
+            except:
+                pass
+            
+            with self._driver.session(database=self._database) as session:
+                result = session.run(f"""
+                    CALL gds.graph.project('{graph_name}', 'PersonRecord',
+                    {{ IS_SIMILAR_TO: {{ orientation: 'UNDIRECTED', properties: ['score'] }} }})
+                    YIELD nodeCount, relationshipCount
+                    RETURN nodeCount, relationshipCount
+                """).single()
+                if result:
+                    self._track_wcc_projection(result['nodeCount'], result['relationshipCount'])
+                
+                if self.use_louvain:
+                    session.run(f"""
+                        CALL gds.louvain.stream('{graph_name}', {{ relationshipWeightProperty: 'score' }})
+                        YIELD nodeId, communityId
+                        WITH gds.util.asNode(nodeId) as n, communityId
+                        SET n.componentId = toString(communityId)
+                    """)
+                else:
+                    session.run(f"""
+                        CALL gds.wcc.stream('{graph_name}')
+                        YIELD nodeId, componentId
+                        WITH gds.util.asNode(nodeId) as n, componentId
+                        SET n.componentId = toString(componentId)
+                    """)
+                
+                session.run(f"CALL gds.graph.drop('{graph_name}', false)")
+        
+        def _create_person_clusters(self):
+            """Create Person entities from clustered records."""
+            with self._driver.session(database=self._database) as session:
+                r1 = session.run("""
+                    MATCH (pr:PersonRecord) WHERE pr.componentId IS NOT NULL
+                    WITH pr.componentId as cid, collect(pr) as records
+                    MERGE (p:Person {clusterId: cid}) SET p.recordCount = size(records)
+                    WITH p, records UNWIND records as pr
+                    MERGE (pr)-[:RECORD_RESOLVED_TO]->(p)
+                    RETURN count(DISTINCT p) as clusters
+                """).single()
+                clusters = r1['clusters'] if r1 else 0
+                
+                r2 = session.run("""
+                    MATCH (pr:PersonRecord)
+                    WHERE pr.componentId IS NULL AND NOT (pr)-[:RECORD_RESOLVED_TO]->()
+                    CREATE (p:Person {clusterId: 'singleton_' + pr.id, recordCount: 1})
+                    CREATE (pr)-[:RECORD_RESOLVED_TO]->(p)
+                    RETURN count(p) as singletons
+                """).single()
+                singletons = r2['singletons'] if r2 else 0
+                
+                self._track_wcc_results(clusters + singletons, clusters + singletons)
+                self.entity_metrics["clusters_created"] = clusters + singletons
+                self.entity_metrics["singleton_clusters"] = singletons
+                logging.info(f"  Clusters: {clusters:,}, Singletons: {singletons:,}")
+        
+        # =====================================================================
+        # PUBLIC API (for experiment runner)
+        # =====================================================================
+        
+        def import_data(self, filepath: str, mode: str = "initial", source: str = "OWNERS"):
+            """Main entry point matching other importers."""
+            if mode == "initial":
+                self.import_initial_load(filepath, source)
+            else:
+                self.import_incremental(filepath, source)
+    
+    return ChicagoBatchPeopleImporter
+
+
+if __name__ == '__main__':
+    from util.cli_entry import run_backend_importer
+    import argparse
+    import sys
+    
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument('--mode', choices=['initial', 'incremental'], default='initial')
+    parser.add_argument('--source', choices=['OWNERS', 'EMPLOYEES'], default='OWNERS')
+    args, remaining = parser.parse_known_args()
+    
+    def wrapped_factory(base_cls, backend):
+        Cls = chi_batch_people_importer_factory_profiled(base_cls, backend)
+        orig_init = Cls.__init__
+        def new_init(self):
+            orig_init(self)
+            self._mode = args.mode
+            self._source = args.source
+        Cls.__init__ = new_init
+        
+        def import_data(self, filepath):
+            if self._mode == "initial":
+                self.import_initial_load(filepath, self._source)
+            else:
+                self.import_incremental(filepath, self._source)
+        Cls.import_data = import_data
+        return Cls
+    
+    sys.argv = [sys.argv[0]] + remaining
+    
+    run_backend_importer(
+        wrapped_factory,
+        description=f"Batch People Importer - Mode: {args.mode}, Source: {args.source}",
+        file_help="Path to CSV file",
+        default_base_path="./data/"
+    )
