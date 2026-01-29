@@ -7,7 +7,8 @@ relationships based on statistics from the real Knowledge Graph.
 This generator creates:
 1. Organizations (from licenses + contracts patterns)
 2. People (from owners + employees patterns) 
-3. Cross-entity links (Person â†’ Organization via employerId)
+3. Cross-entity links (Person → Organization via employerId)
+4. Expected similarity edges for evaluation
 
 The generation order matters:
 - Organizations are generated first
@@ -87,6 +88,301 @@ class SyntheticPersonRecord:
     employer_id: Optional[str]  # Links to organization
     title: Optional[str]
     batch_day: int
+
+
+@dataclass
+class ExpectedEdge:
+    """Expected similarity edge based on ground truth (from synthetic_data_generator)."""
+    source_record_id: str
+    target_record_id: str
+    similarity_score: float
+    same_entity: bool  # True if both records belong to same true entity
+    entity_type: str  # 'person' or 'organization'
+
+
+# =============================================================================
+# SIMILARITY COMPUTATION (from synthetic_data_generator.py)
+# =============================================================================
+
+def sorensen_dice_similarity(s1: str, s2: str) -> float:
+    """
+    Compute Sørensen-Dice coefficient between two strings using bigrams.
+    
+    This matches the similarity function used in people_cluster.py:
+    apoc.text.sorensenDiceSimilarity(name, node.fullName)
+    
+    Args:
+        s1: First string
+        s2: Second string
+        
+    Returns:
+        Similarity score between 0 and 1
+    """
+    if not s1 or not s2:
+        return 0.0
+    
+    # Convert to lowercase bigrams
+    def bigrams(s):
+        s = s.lower()
+        return set(s[i:i+2] for i in range(len(s)-1))
+    
+    b1, b2 = bigrams(s1), bigrams(s2)
+    
+    if not b1 or not b2:
+        return 0.0
+    
+    intersection = len(b1 & b2)
+    return (2.0 * intersection) / (len(b1) + len(b2))
+
+
+# =============================================================================
+# NAME VARIATION GENERATOR (from synthetic_data_generator.py)
+# =============================================================================
+
+class NameVariationGenerator:
+    """
+    Generates realistic name variations that preserve similarity.
+    
+    Variations include:
+    - Typos (character substitution, transposition, doubling, dropping)
+    - Abbreviations (typically for middle names only)
+    - Missing middle names
+    - Case variations
+    
+    IMPORTANT: Variations are designed to keep Sørensen-Dice similarity > 0.695
+    so same-entity records will still be linked.
+    """
+    
+    def __init__(
+        self, 
+        typo_rate: float = 0.05,
+        abbreviation_rate: float = 0.05,
+        missing_middle_rate: float = 0.563  # REAL: 56.3% from Chicago data
+    ):
+        self.typo_rate = typo_rate
+        self.abbreviation_rate = abbreviation_rate
+        self.missing_middle_rate = missing_middle_rate
+    
+    def generate_variant(
+        self, 
+        canonical_name: str, 
+        is_middle: bool = False,
+        is_first: bool = False
+    ) -> Optional[str]:
+        """
+        Generate a realistic variant of a canonical name.
+        
+        Args:
+            canonical_name: The canonical (correct) name
+            is_middle: If True, apply higher drop rate and abbreviation
+            is_first: If True, avoid abbreviating first names
+            
+        Returns:
+            Variant name or None if dropped
+        """
+        if canonical_name is None:
+            return None
+        
+        # Middle names have higher drop rate
+        if is_middle and random.random() < self.missing_middle_rate:
+            return None
+        
+        variant = canonical_name
+        
+        # Apply random variation
+        r = random.random()
+        if r < self.typo_rate:
+            variant = self._introduce_typo(variant)
+        elif r < self.typo_rate + self.abbreviation_rate:
+            # Only abbreviate middle names, not first/last (they need to stay similar)
+            if is_middle:
+                variant = self._abbreviate(variant)
+        
+        return variant
+    
+    def _introduce_typo(self, name: str) -> str:
+        """
+        Introduce a single character typo that preserves similarity.
+        
+        Uses multiple typo types from org_synthetic_generator for more variety:
+        - transpose: swap adjacent characters (safest)
+        - substitute: replace with similar-looking character
+        - double: duplicate a character
+        - drop: remove a character
+        """
+        if len(name) < 3:
+            return name  # Too short to typo safely
+        
+        # Weight towards safer typos that preserve more similarity
+        typo_type = random.choices(
+            ['transpose', 'substitute', 'double', 'drop'],
+            weights=[0.4, 0.3, 0.15, 0.15]
+        )[0]
+        
+        pos = random.randint(1, len(name) - 2)  # Avoid first/last char
+        
+        if typo_type == 'transpose' and pos < len(name) - 1:
+            chars = list(name)
+            chars[pos], chars[pos+1] = chars[pos+1], chars[pos]
+            return ''.join(chars)
+            
+        elif typo_type == 'substitute':
+            chars = list(name)
+            # Substitute with a similar-looking letter
+            similar = {
+                'a': 'e', 'e': 'a', 'i': 'y', 'o': 'u', 'u': 'o',
+                'n': 'm', 'm': 'n', 's': 'z', 'c': 'k', 'k': 'c',
+                'A': 'E', 'E': 'A', 'I': 'Y', 'O': 'U', 'U': 'O',
+                'N': 'M', 'M': 'N', 'S': 'Z', 'C': 'K', 'K': 'C'
+            }
+            old_char = chars[pos]
+            new_char = similar.get(old_char, old_char)
+            chars[pos] = new_char
+            return ''.join(chars)
+            
+        elif typo_type == 'double':
+            # Double a character
+            return name[:pos] + name[pos] + name[pos:]
+            
+        elif typo_type == 'drop':
+            # Drop a character (only from middle of name)
+            return name[:pos] + name[pos+1:]
+        
+        return name
+    
+    def _abbreviate(self, name: str) -> str:
+        """Abbreviate to initial (only used for middle names)."""
+        if name and len(name) > 1:
+            return name[0].upper()
+        return name
+
+
+# =============================================================================
+# ORGANIZATION NAME VARIATION (enhanced from org_synthetic_generator.py)
+# =============================================================================
+
+class OrgNameVariationGenerator:
+    """
+    Generates realistic organization name variations.
+    
+    Handles:
+    - Suffix variations (INC ↔ INCORPORATED, CORP ↔ CORPORATION)
+    - Abbreviations (CONSTRUCTION → CONST)
+    - Typos with multiple modes
+    - DBA name generation
+    """
+    
+    # Suffix variations
+    SUFFIX_EXPANSIONS = {
+        'INC': 'INCORPORATED',
+        'CORP': 'CORPORATION', 
+        'CO': 'COMPANY',
+        'LLC': 'L.L.C.',
+        'LTD': 'LIMITED',
+        'SVCS': 'SERVICES',
+        'MGMT': 'MANAGEMENT',
+        'INTL': 'INTERNATIONAL',
+        'NATL': 'NATIONAL',
+    }
+    
+    # Word abbreviations
+    WORD_ABBREVS = {
+        'CONSTRUCTION': 'CONST',
+        'SERVICES': 'SVCS',
+        'MANAGEMENT': 'MGMT',
+        'CORPORATION': 'CORP',
+        'INTERNATIONAL': 'INTL',
+        'NATIONAL': 'NATL',
+        'INCORPORATED': 'INC',
+        'ASSOCIATES': 'ASSOC',
+        'DEVELOPMENT': 'DEV',
+    }
+    
+    def __init__(self, typo_rate: float = 0.05, abbreviation_rate: float = 0.15):
+        self.typo_rate = typo_rate
+        self.abbreviation_rate = abbreviation_rate
+    
+    def generate_variant(self, canonical: str) -> str:
+        """Generate a variation of an organization name."""
+        r = random.random()
+        
+        if r < 0.4:
+            # 40% keep original
+            return canonical
+        elif r < 0.6:
+            # 20% suffix change
+            return self._vary_suffix(canonical)
+        elif r < 0.75:
+            # 15% abbreviation
+            return self._abbreviate_word(canonical)
+        elif r < 0.85:
+            # 10% typo
+            return self._add_typo(canonical)
+        else:
+            # 15% combination
+            result = self._vary_suffix(canonical)
+            if random.random() < 0.3:
+                result = self._add_typo(result)
+            return result
+    
+    def _vary_suffix(self, name: str) -> str:
+        """Expand or contract suffixes."""
+        for short, long in self.SUFFIX_EXPANSIONS.items():
+            if name.endswith(short):
+                return name[:-len(short)] + long
+            if name.endswith(long):
+                return name[:-len(long)] + short
+        return name
+    
+    def _abbreviate_word(self, name: str) -> str:
+        """Abbreviate a word in the name."""
+        for full, abbr in self.WORD_ABBREVS.items():
+            if full in name:
+                return name.replace(full, abbr, 1)
+            if abbr in name:
+                return name.replace(abbr, full, 1)
+        return name
+    
+    def _add_typo(self, name: str) -> str:
+        """Add a realistic typo to a name (enhanced version from org_synthetic_generator)."""
+        if len(name) < 3:
+            return name
+        
+        typo_type = random.choice(['swap', 'double', 'drop', 'substitute'])
+        
+        words = name.split()
+        if not words:
+            return name
+        
+        # Pick a word to modify (not suffix - avoid last word if possible)
+        word_idx = random.randint(0, max(0, len(words) - 2)) if len(words) > 1 else 0
+        word = words[word_idx]
+        
+        if len(word) < 3:
+            return name
+        
+        if typo_type == 'swap' and len(word) > 2:
+            # Swap adjacent characters
+            pos = random.randint(1, len(word) - 2)
+            word = word[:pos] + word[pos+1] + word[pos] + word[pos+2:]
+        elif typo_type == 'double':
+            # Double a character
+            pos = random.randint(0, len(word) - 1)
+            word = word[:pos] + word[pos] + word[pos:]
+        elif typo_type == 'drop':
+            # Drop a character
+            pos = random.randint(1, len(word) - 2)
+            word = word[:pos] + word[pos+1:]
+        elif typo_type == 'substitute':
+            # Substitute similar character
+            subs = {'O': '0', 'I': '1', 'S': '5', 'E': '3', 'A': '4'}
+            for orig, repl in subs.items():
+                if orig in word:
+                    word = word.replace(orig, repl, 1)
+                    break
+        
+        words[word_idx] = word
+        return ' '.join(words)
 
 
 # =============================================================================
@@ -182,6 +478,12 @@ class IntegratedSyntheticGenerator:
     """
     Generates synthetic data for all entity types with cross-entity relationships.
     
+    ENHANCED FEATURES (merged from standalone generators):
+    - Full NameVariationGenerator with configurable rates
+    - OrgNameVariationGenerator with 4 typo modes
+    - Sørensen-Dice similarity computation
+    - Expected edges for evaluation
+    
     Key features:
     - Organizations generated first (can be referenced by people)
     - People can have employerId linking to organizations
@@ -201,11 +503,26 @@ class IntegratedSyntheticGenerator:
         # Load statistics from diagnostics
         self._load_statistics()
         
+        # Initialize variation generators (NEW)
+        self.person_name_generator = NameVariationGenerator(
+            typo_rate=0.05,
+            abbreviation_rate=0.05,
+            missing_middle_rate=self.middle_name_null_rate
+        )
+        self.org_name_generator = OrgNameVariationGenerator(
+            typo_rate=0.05,
+            abbreviation_rate=0.15
+        )
+        
         # Generated data
         self.true_organizations: List[TrueOrganization] = []
         self.org_records: List[SyntheticOrgRecord] = []
         self.true_people: List[TruePerson] = []
         self.person_records: List[SyntheticPersonRecord] = []
+        
+        # Expected edges (NEW - for evaluation)
+        self.expected_person_edges: List[ExpectedEdge] = []
+        self.expected_org_edges: List[ExpectedEdge] = []
         
         # Cross-reference maps
         self.org_id_to_entity: Dict[str, TrueOrganization] = {}
@@ -214,7 +531,10 @@ class IntegratedSyntheticGenerator:
         self._org_counter = 0
         self._person_counter = 0
         
-        logging.info("IntegratedSyntheticGenerator initialized")
+        # Mode flags
+        self.use_dissimilar_names = False  # For algorithm testing
+        
+        logging.info("IntegratedSyntheticGenerator initialized (ENHANCED VERSION)")
     
     def _load_statistics(self):
         """Load all statistics from diagnostics."""
@@ -223,6 +543,13 @@ class IntegratedSyntheticGenerator:
         self.people_cluster_sizes = people.get('clustering', {}).get('sizes', [1]*73 + [2]*17 + [3]*5 + [4,5])
         self.people_cross_source_ratio = people.get('cross_source', {}).get('cross_source_ratio', 0.05)
         self.middle_name_null_rate = people.get('null_rates', {}).get('middleName', 0.563)
+        
+        # Null rates for people
+        null_rates = people.get('null_rates', {})
+        self.null_first = null_rates.get('firstName', 0.03)
+        self.null_last = null_rates.get('lastName', 0.03)
+        self.null_employer = null_rates.get('employerId', 0.09)
+        self.null_title = null_rates.get('title', 0.0001)
         
         # Organization statistics
         orgs = self.diagnostics.get('organizations', {})
@@ -254,6 +581,7 @@ class IntegratedSyntheticGenerator:
         logging.info(f"  Employer coverage rate: {self.employer_coverage_rate:.1%}")
         logging.info(f"  Org DBA variation rate: {self.org_dba_variation_rate:.1%}")
         logging.info(f"  Org cross-source rate: {self.org_cross_source_rate:.1%}")
+        logging.info(f"  Middle name null rate: {self.middle_name_null_rate:.1%}")
     
     # =========================================================================
     # MAIN GENERATION METHOD
@@ -263,7 +591,8 @@ class IntegratedSyntheticGenerator:
         self,
         num_people: int = 5000,
         num_orgs: int = 1000,
-        random_seed: Optional[int] = None
+        random_seed: Optional[int] = None,
+        compute_expected_edges: bool = True
     ):
         """
         Generate all synthetic data with cross-entity relationships.
@@ -272,14 +601,18 @@ class IntegratedSyntheticGenerator:
             num_people: Number of true person entities
             num_orgs: Number of true organization entities
             random_seed: Random seed for reproducibility
+            compute_expected_edges: Whether to compute expected similarity edges
         """
         if random_seed is not None:
             random.seed(random_seed)
             logging.info(f"Random seed: {random_seed}")
         
         logging.info("=" * 60)
-        logging.info("GENERATING INTEGRATED SYNTHETIC DATA")
+        logging.info("GENERATING INTEGRATED SYNTHETIC DATA (ENHANCED)")
         logging.info("=" * 60)
+        
+        if self.use_dissimilar_names:
+            logging.info("⚠️  DISSIMILAR NAMES MODE: Generating unique non-matching names")
         
         # Step 1: Generate organizations FIRST (so people can reference them)
         logging.info(f"\nStep 1: Generating {num_orgs} organizations...")
@@ -293,10 +626,18 @@ class IntegratedSyntheticGenerator:
         logging.info("\nStep 3: Assigning batch days...")
         self._assign_batch_days()
         
+        # Step 4: Compute expected edges (NEW)
+        if compute_expected_edges:
+            logging.info("\nStep 4: Computing expected similarity edges...")
+            self._compute_expected_edges()
+        
         logging.info("=" * 60)
         logging.info("GENERATION COMPLETE")
         logging.info(f"  Organizations: {len(self.true_organizations)} entities, {len(self.org_records)} records")
         logging.info(f"  People: {len(self.true_people)} entities, {len(self.person_records)} records")
+        if compute_expected_edges:
+            logging.info(f"  Expected person edges: {len(self.expected_person_edges)}")
+            logging.info(f"  Expected org edges: {len(self.expected_org_edges)}")
         logging.info("=" * 60)
     
     # =========================================================================
@@ -372,11 +713,11 @@ class IntegratedSyntheticGenerator:
         self._org_counter += 1
         record_id = f"ORG_REC_{self._org_counter:08d}"
         
-        # Generate name variation
-        if variation_idx == 0:
+        # Generate name variation using OrgNameVariationGenerator
+        if variation_idx == 0 or self.use_dissimilar_names:
             org_name = true_org.canonical_name
         else:
-            org_name = self._vary_org_name(true_org.canonical_name)
+            org_name = self.org_name_generator.generate_variant(true_org.canonical_name)
         
         # DBA name (33.9% different from legal name)
         if random.random() < self.org_dba_variation_rate:
@@ -410,62 +751,37 @@ class IntegratedSyntheticGenerator:
             vendor_id=vendor_id,
         )
     
-    def _vary_org_name(self, canonical: str) -> str:
-        """Generate a variation of the organization name."""
-        variation = random.choice(['suffix_change', 'abbreviation', 'typo', 'none'])
-        
-        if variation == 'suffix_change':
-            # INC â†’ INCORPORATED
-            replacements = [
-                ('INC', 'INCORPORATED'), ('CORP', 'CORPORATION'),
-                ('CO', 'COMPANY'), ('LLC', 'L.L.C.'),
-            ]
-            for old, new in replacements:
-                if canonical.endswith(old):
-                    return canonical[:-len(old)] + new
-        
-        elif variation == 'abbreviation':
-            # CONSTRUCTION â†’ CONST
-            abbrevs = {
-                'CONSTRUCTION': 'CONST', 'SERVICES': 'SVCS',
-                'MANAGEMENT': 'MGMT', 'CORPORATION': 'CORP',
-            }
-            for full, abbr in abbrevs.items():
-                if full in canonical:
-                    return canonical.replace(full, abbr)
-        
-        elif variation == 'typo':
-            # Swap two adjacent characters
-            if len(canonical) > 4:
-                pos = random.randint(1, len(canonical) - 3)
-                chars = list(canonical)
-                chars[pos], chars[pos+1] = chars[pos+1], chars[pos]
-                return ''.join(chars)
-        
-        return canonical
-    
     def _generate_dba_name(self, legal_name: str, industry: str) -> str:
         """Generate a different DBA name."""
         patterns = [
             f"THE {industry} PLACE",
-            f"{random.choice(['JOE', 'MIKE', 'SAM'])}'S {industry}",
             f"{random.choice(BUSINESS_WORDS)} {industry}",
+            f"{industry} EXPRESS",
+            f"{industry} CENTER",
+            f"THE {industry} SHOP",
         ]
         return random.choice(patterns)
     
-    def _generate_vendor_id(self) -> str:
-        """Generate vendor ID in format: 8 digits + letter."""
-        digits = ''.join([str(random.randint(0, 9)) for _ in range(8)])
-        letter = random.choice('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
-        return f"{digits}{letter}"
-    
     def _generate_address(self) -> str:
-        """Generate a realistic Chicago address."""
-        number = random.randint(100, 9999)
-        direction = random.choice(['N', 'S', 'E', 'W'])
-        streets = ['MICHIGAN AVE', 'STATE ST', 'CLARK ST', 'HALSTED ST', 
-                   'ASHLAND AVE', 'WESTERN AVE', 'PULASKI RD', 'CICERO AVE']
-        return f"{number} {direction} {random.choice(streets)}"
+        """Generate a realistic address."""
+        number = random.randint(1, 9999)
+        
+        street_names = [
+            "MAIN", "OAK", "MAPLE", "CEDAR", "PINE", "ELM", "WASHINGTON",
+            "LINCOLN", "JACKSON", "MADISON", "CLARK", "STATE", "LAKE",
+            "MICHIGAN", "HALSTED", "ASHLAND", "WESTERN", "PULASKI"
+        ]
+        
+        street_types = ["ST", "AVE", "BLVD", "RD", "DR", "LN", "CT", "PL"]
+        
+        street = random.choice(street_names)
+        street_type = random.choice(street_types)
+        
+        return f"{number} {street} {street_type}"
+    
+    def _generate_vendor_id(self) -> str:
+        """Generate a vendor ID."""
+        return f"V{random.randint(100000, 999999)}"
     
     # =========================================================================
     # PEOPLE GENERATION
@@ -522,30 +838,42 @@ class IntegratedSyntheticGenerator:
         source: str,
         variation_idx: int
     ) -> SyntheticPersonRecord:
-        """Generate a single person record with variations."""
+        """Generate a single person record with variations using NameVariationGenerator."""
         self._person_counter += 1
         record_id = f"PERSON_REC_{self._person_counter:08d}"
         
-        # Apply variations
-        if variation_idx == 0:
+        # Apply variations using NameVariationGenerator
+        if variation_idx == 0 or self.use_dissimilar_names:
+            # First record or dissimilar mode: use canonical
             first = true_person.canonical_first
             middle = true_person.canonical_middle
             last = true_person.canonical_last
         else:
-            first = self._vary_name(true_person.canonical_first)
-            middle = true_person.canonical_middle  # Middle usually stays same or drops
-            last = self._vary_name(true_person.canonical_last)
-            
-            # Sometimes drop middle name
-            if middle and random.random() < 0.3:
-                middle = None
+            # Generate variants with proper flags
+            first = self.person_name_generator.generate_variant(
+                true_person.canonical_first, is_first=True
+            )
+            middle = self.person_name_generator.generate_variant(
+                true_person.canonical_middle, is_middle=True
+            )
+            last = self.person_name_generator.generate_variant(
+                true_person.canonical_last
+            )
+        
+        # Apply additional null rates
+        if random.random() < self.null_first:
+            first = None
+        if random.random() < self.null_last:
+            last = None
         
         # Build full name
         parts = [first, middle, last]
-        full_name = ' '.join(p for p in parts if p)
+        full_name = ' '.join(p for p in parts if p) or None
         
         # Title (for OWNERS source)
-        title = random.choice(DEFAULT_TITLES) if source == 'OWNERS' else None
+        title = None
+        if source == 'OWNERS' and random.random() > self.null_title:
+            title = random.choice(DEFAULT_TITLES)
         
         return SyntheticPersonRecord(
             record_id=record_id,
@@ -560,19 +888,111 @@ class IntegratedSyntheticGenerator:
             batch_day=0,  # Assigned later
         )
     
-    def _vary_name(self, name: str) -> str:
-        """Generate a slight variation of a name."""
-        if random.random() < 0.95:  # 95% keep original
-            return name
+    # =========================================================================
+    # EXPECTED EDGES COMPUTATION (NEW - from synthetic_data_generator.py)
+    # =========================================================================
+    
+    def _compute_expected_edges(self):
+        """
+        Compute expected similarity edges based on ground truth.
         
-        # 5% introduce minor typo
-        if len(name) > 3:
-            pos = random.randint(1, len(name) - 2)
-            chars = list(name)
-            chars[pos], chars[pos-1] = chars[pos-1], chars[pos]
-            return ''.join(chars)
+        Two types of edges:
+        1. True positives: Records from same entity with similarity > 0.695
+        2. False positives: Records from different entities with similarity > 0.695
+        """
+        similarity_threshold = 0.695  # Same threshold as real system
         
-        return name
+        # Person edges
+        self._compute_person_edges(similarity_threshold)
+        
+        # Organization edges
+        self._compute_org_edges(similarity_threshold)
+    
+    def _compute_person_edges(self, threshold: float):
+        """Compute expected person similarity edges."""
+        # Group records by entity
+        entity_to_records = defaultdict(list)
+        for rec in self.person_records:
+            entity_to_records[rec.true_entity_id].append(rec)
+        
+        # True positive edges (same entity)
+        for entity_id, entity_records in entity_to_records.items():
+            for i, rec1 in enumerate(entity_records):
+                for rec2 in entity_records[i+1:]:
+                    if rec1.full_name and rec2.full_name:
+                        score = sorensen_dice_similarity(rec1.full_name, rec2.full_name)
+                        if score > threshold:
+                            self.expected_person_edges.append(ExpectedEdge(
+                                source_record_id=rec1.record_id,
+                                target_record_id=rec2.record_id,
+                                similarity_score=score,
+                                same_entity=True,
+                                entity_type='person'
+                            ))
+        
+        # Sample potential false positives
+        all_records_with_names = [r for r in self.person_records if r.full_name]
+        sample_size = min(500, len(all_records_with_names))
+        
+        if sample_size > 1:
+            sampled = random.sample(all_records_with_names, sample_size)
+            for i, rec1 in enumerate(sampled):
+                for rec2 in sampled[i+1:]:
+                    if rec1.true_entity_id != rec2.true_entity_id:
+                        score = sorensen_dice_similarity(rec1.full_name, rec2.full_name)
+                        if score > threshold:
+                            self.expected_person_edges.append(ExpectedEdge(
+                                source_record_id=rec1.record_id,
+                                target_record_id=rec2.record_id,
+                                similarity_score=score,
+                                same_entity=False,
+                                entity_type='person'
+                            ))
+        
+        logging.info(f"Person edges: {len([e for e in self.expected_person_edges if e.same_entity])} true positives, "
+                     f"{len([e for e in self.expected_person_edges if not e.same_entity])} potential false positives")
+    
+    def _compute_org_edges(self, threshold: float):
+        """Compute expected organization similarity edges."""
+        # Group records by entity
+        entity_to_records = defaultdict(list)
+        for rec in self.org_records:
+            entity_to_records[rec.true_entity_id].append(rec)
+        
+        # True positive edges (same entity)
+        for entity_id, entity_records in entity_to_records.items():
+            for i, rec1 in enumerate(entity_records):
+                for rec2 in entity_records[i+1:]:
+                    score = sorensen_dice_similarity(rec1.org_name, rec2.org_name)
+                    if score > threshold:
+                        self.expected_org_edges.append(ExpectedEdge(
+                            source_record_id=rec1.record_id,
+                            target_record_id=rec2.record_id,
+                            similarity_score=score,
+                            same_entity=True,
+                            entity_type='organization'
+                        ))
+        
+        # Sample potential false positives
+        sample_size = min(500, len(self.org_records))
+        
+        if sample_size > 1:
+            sampled = random.sample(self.org_records, sample_size)
+            for i, rec1 in enumerate(sampled):
+                for rec2 in sampled[i+1:]:
+                    if rec1.true_entity_id != rec2.true_entity_id:
+                        score = sorensen_dice_similarity(rec1.org_name, rec2.org_name)
+                        if score > threshold:
+                            self.expected_org_edges.append(ExpectedEdge(
+                                source_record_id=rec1.record_id,
+                                target_record_id=rec2.record_id,
+                                similarity_score=score,
+                                same_entity=False,
+                                entity_type='organization'
+                            ))
+        
+        logging.info(f"Org edges: {len([e for e in self.expected_org_edges if e.same_entity])} true positives, "
+                     f"{len([e for e in self.expected_org_edges if not e.same_entity])} potential false positives")
     
     # =========================================================================
     # BATCH DAY ASSIGNMENT
@@ -601,6 +1021,14 @@ class IntegratedSyntheticGenerator:
                 self.person_records[idx].batch_day = 0
             else:
                 self.person_records[idx].batch_day = random.randint(1, num_days)
+        
+        # Sort by batch day
+        self.org_records.sort(key=lambda r: r.batch_day)
+        self.person_records.sort(key=lambda r: r.batch_day)
+        
+        logging.info(f"Batch assignment complete: "
+                     f"Orgs - {num_initial_orgs} day 0, {len(org_indices) - num_initial_orgs} days 1-{num_days}; "
+                     f"People - {num_initial_people} day 0, {len(person_indices) - num_initial_people} days 1-{num_days}")
     
     # =========================================================================
     # EXPORT METHODS
@@ -608,27 +1036,32 @@ class IntegratedSyntheticGenerator:
     
     def export_all(self, output_dir: str):
         """Export all generated data to files."""
+        import csv
+        
         os.makedirs(output_dir, exist_ok=True)
         
-        # Export organizations
-        self._export_org_records(f"{output_dir}/synthetic_org_records.csv")
-        self._export_org_ground_truth(f"{output_dir}/org_ground_truth.json")
+        # Export records
+        self._export_org_records(os.path.join(output_dir, 'synthetic_org_records.csv'))
+        self._export_person_records(os.path.join(output_dir, 'synthetic_person_records.csv'))
         
-        # Export people
-        self._export_person_records(f"{output_dir}/synthetic_person_records.csv")
-        self._export_person_ground_truth(f"{output_dir}/person_ground_truth.json")
+        # Export ground truth
+        self._export_org_ground_truth(os.path.join(output_dir, 'org_ground_truth.json'))
+        self._export_person_ground_truth(os.path.join(output_dir, 'person_ground_truth.json'))
         
         # Export cross-references
-        self._export_cross_references(f"{output_dir}/cross_references.json")
+        self._export_cross_references(os.path.join(output_dir, 'cross_references.json'))
         
-        logging.info(f"All data exported to {output_dir}/")
+        # Export expected edges (NEW)
+        self._export_expected_edges(os.path.join(output_dir, 'expected_edges.json'))
+        
+        logging.info(f"All data exported to {output_dir}")
     
     def _export_org_records(self, filepath: str):
         """Export organization records to CSV."""
         import csv
         
         fieldnames = [
-            'RECORD_ID', 'TRUE_ENTITY_ID', 'ORG_NAME', 'DBA_NAME',
+            'RECORD_ID', 'TRUE_ENTITY_ID', 'ORG_NAME', 'DBA_NAME', 
             'ADDRESS', 'BUSINESS_ID', 'DATA_SOURCE', 'BATCH_DAY',
             'LICENSE_CODE', 'DEPARTMENT', 'VENDOR_ID'
         ]
@@ -717,6 +1150,7 @@ class IntegratedSyntheticGenerator:
                 'num_records': len(self.person_records),
                 'cross_source_ratio': self.people_cross_source_ratio,
                 'employer_coverage_rate': self.employer_coverage_rate,
+                'middle_name_null_rate': self.middle_name_null_rate,
             },
             'entities': {
                 person.entity_id: {
@@ -771,6 +1205,43 @@ class IntegratedSyntheticGenerator:
         
         logging.info(f"Exported cross-references to {filepath}")
     
+    def _export_expected_edges(self, filepath: str):
+        """Export expected similarity edges for evaluation"""
+        expected_edges = {
+            'metadata': {
+                'similarity_threshold': 0.695,
+                'person_edges_total': len(self.expected_person_edges),
+                'person_edges_true_positive': len([e for e in self.expected_person_edges if e.same_entity]),
+                'person_edges_false_positive': len([e for e in self.expected_person_edges if not e.same_entity]),
+                'org_edges_total': len(self.expected_org_edges),
+                'org_edges_true_positive': len([e for e in self.expected_org_edges if e.same_entity]),
+                'org_edges_false_positive': len([e for e in self.expected_org_edges if not e.same_entity]),
+            },
+            'person_edges': [
+                {
+                    'source': e.source_record_id,
+                    'target': e.target_record_id,
+                    'score': round(e.similarity_score, 4),
+                    'same_entity': e.same_entity,
+                }
+                for e in self.expected_person_edges
+            ],
+            'org_edges': [
+                {
+                    'source': e.source_record_id,
+                    'target': e.target_record_id,
+                    'score': round(e.similarity_score, 4),
+                    'same_entity': e.same_entity,
+                }
+                for e in self.expected_org_edges
+            ],
+        }
+        
+        with open(filepath, 'w') as f:
+            json.dump(expected_edges, f, indent=2)
+        
+        logging.info(f"Exported expected edges to {filepath}")
+    
     def get_statistics(self) -> Dict[str, Any]:
         """Get summary statistics of generated data."""
         # People stats
@@ -779,6 +1250,12 @@ class IntegratedSyntheticGenerator:
         
         # Org stats
         orgs_cross_source = sum(1 for o in self.true_organizations if len(o.sources) > 1)
+        
+        # Edge stats
+        person_tp = len([e for e in self.expected_person_edges if e.same_entity])
+        person_fp = len([e for e in self.expected_person_edges if not e.same_entity])
+        org_tp = len([e for e in self.expected_org_edges if e.same_entity])
+        org_fp = len([e for e in self.expected_org_edges if not e.same_entity])
         
         return {
             'organizations': {
@@ -797,7 +1274,14 @@ class IntegratedSyntheticGenerator:
             },
             'cross_entity': {
                 'person_org_links': people_with_employer,
-            }
+            },
+            'expected_edges': {
+                'person_true_positives': person_tp,
+                'person_false_positives': person_fp,
+                'org_true_positives': org_tp,
+                'org_false_positives': org_fp,
+            },
+            'mode': 'dissimilar' if self.use_dissimilar_names else 'realistic',
         }
 
 
@@ -809,7 +1293,7 @@ if __name__ == "__main__":
     import argparse
     
     parser = argparse.ArgumentParser(
-        description="Generate integrated synthetic data with cross-entity relationships"
+        description="Generate integrated synthetic data with cross-entity relationships (ENHANCED)"
     )
     parser.add_argument('--diagnostics', required=True,
                         help='Path to graph_diagnostics.json')
@@ -821,6 +1305,10 @@ if __name__ == "__main__":
                         help='Number of organization entities')
     parser.add_argument('--seed', type=int, default=42,
                         help='Random seed')
+    parser.add_argument('--dissimilar', action='store_true',
+                        help='Generate dissimilar names (for algorithm testing)')
+    parser.add_argument('--no-edges', action='store_true',
+                        help='Skip expected edge computation (faster)')
     
     args = parser.parse_args()
     
@@ -830,10 +1318,13 @@ if __name__ == "__main__":
     
     # Generate
     generator = IntegratedSyntheticGenerator(diagnostics)
+    generator.use_dissimilar_names = args.dissimilar
+    
     generator.generate(
         num_people=args.num_people,
         num_orgs=args.num_orgs,
-        random_seed=args.seed
+        random_seed=args.seed,
+        compute_expected_edges=not args.no_edges
     )
     
     # Export
@@ -842,7 +1333,7 @@ if __name__ == "__main__":
     # Print statistics
     stats = generator.get_statistics()
     print("\n" + "=" * 60)
-    print("GENERATION STATISTICS")
+    print("GENERATION STATISTICS (ENHANCED VERSION)")
     print("=" * 60)
     print(f"\nOrganizations:")
     print(f"  Entities: {stats['organizations']['num_entities']:,}")
@@ -856,5 +1347,13 @@ if __name__ == "__main__":
     print(f"  Cross-source: {stats['people']['cross_source_rate']:.1%}")
     
     print(f"\nCross-Entity Links:")
-    print(f"  Person â†’ Org: {stats['cross_entity']['person_org_links']:,}")
+    print(f"  Person → Org: {stats['cross_entity']['person_org_links']:,}")
+    
+    print(f"\nExpected Edges:")
+    print(f"  Person TP: {stats['expected_edges']['person_true_positives']:,}")
+    print(f"  Person FP: {stats['expected_edges']['person_false_positives']:,}")
+    print(f"  Org TP: {stats['expected_edges']['org_true_positives']:,}")
+    print(f"  Org FP: {stats['expected_edges']['org_false_positives']:,}")
+    
+    print(f"\nMode: {stats['mode']}")
     print("=" * 60)

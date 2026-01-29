@@ -113,6 +113,34 @@ class PipelineProfiler:
         
         logging.info(f"PipelineProfiler initialized: {script_name}")
     
+    def set_neo4j_driver(self, driver, database: str = None) -> bool:
+        """
+        Set or update the Neo4j driver for heap profiling.
+        """
+        if database:
+            self.database = database
+        
+        if self._neo4j is not None:
+            logging.debug("Neo4j profiler already initialized")
+            return True
+        
+        if driver is None:
+            logging.warning("Cannot initialize Neo4j profiler: driver is None")
+            return False
+        
+        try:
+            from .neo4j_profiler import Neo4jProfiler
+            self._neo4j = Neo4jProfiler(
+                driver=driver,
+                database=self.database,
+                sampling_interval=max(1.0, self.sampling_interval * 10)
+            )
+            logging.info(f"Neo4j profiler initialized for database '{self.database}'")
+            return True
+        except Exception as e:
+            logging.warning(f"Could not initialize Neo4j profiler: {e}")
+            return False
+    
     # =========================================================================
     # CONTEXT MANAGEMENT
     # =========================================================================
