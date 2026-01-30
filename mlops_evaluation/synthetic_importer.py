@@ -1,7 +1,17 @@
 """
-Integrated Synthetic Data Importer
+Integrated Synthetic Data Importer - Extended Version
 
-It orchestrates batch_people.py and batch_orgs.py
+Orchestrates batch_people.py and batch_orgs.py, plus imports:
+- Departments (for blocking signal)
+- Contracts/ContractRecords (for validation signal)
+- Person-Department relationships
+
+Production Data Model Alignment:
+    ContractRecord ─[:INCLUDED_IN_CONTRACT]→ Contract
+    ContractRecord ─[:HAS_VENDOR]→ Organization
+    Department ─[:ASSIGNS_CONTRACT]→ Contract
+    PersonRecord ─[:WORKS_FOR_DEPARTMENT]→ Department
+    Person ─[:WORKS_FOR_ORG]→ Organization
 
 Usage:
     from mlops_evaluation.synthetic_importer import create_standalone_importer
@@ -9,10 +19,21 @@ Usage:
     importer = create_standalone_importer(database="synthetic")
     importer.connect(uri, user, password)
     
-    # Import integrated synthetic data
+    # Basic import (persons + orgs)
     importer.import_integrated_data(
-        person_file="data/synthetic_person_records.csv",
-        org_file="data/synthetic_org_records.csv",
+        person_file="data/synthetic/synthetic_person_records.csv",
+        org_file="data/synthetic/synthetic_org_records.csv",
+        batch_day=0
+    )
+    
+    # Extended import (with departments + contracts)
+    importer.import_extended_data(
+        person_file="data/synthetic/synthetic_person_records.csv",
+        org_file="data/synthetic/synthetic_org_records.csv",
+        department_file="data/synthetic/synthetic_departments.csv",
+        contract_file="data/synthetic/synthetic_contracts.csv",
+        contract_records_file="data/synthetic/synthetic_contract_records.csv",
+        person_dept_file="data/synthetic/person_department_assignments.csv",
         batch_day=0
     )
 """
@@ -44,7 +65,7 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
         Orchestrator for synthetic data import.
         
         Delegates to batch_people and batch_orgs for actual import work.
-        Handles cross-entity relationships.
+        Handles cross-entity relationships including departments and contracts.
         """
         
         def __init__(self, database: str = "synthetic", use_louvain: bool = True):
@@ -68,6 +89,14 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                 'cross_entity_links': 0,
                 'person_affected_records': 0,
                 'org_affected_records': 0,
+                # NEW: Extended entity stats
+                'departments_imported': 0,
+                'contracts_imported': 0,
+                'contract_records_imported': 0,
+                'person_dept_links': 0,
+                'contract_vendor_links': 0,
+                'dept_contract_links': 0,
+                'addresses_created': 0,  # For address-based org similarity
             }
         
         def connect(self, uri: str, user: str, password: str):
@@ -99,49 +128,313 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             self._people_importer._database = self._database
             self._people_importer.use_louvain = self.use_louvain
             
-            # Set Neo4j driver on profiler for heap metrics and start sampling
-            if hasattr(self._people_importer, 'profiler'):
-                if hasattr(self._people_importer.profiler, 'set_neo4j_driver'):
-                    self._people_importer.profiler.set_neo4j_driver(self._driver, self._database)
-                if hasattr(self._people_importer.profiler, 'start_neo4j_sampling'):
-                    self._people_importer.profiler.start_neo4j_sampling()
-            
             self._orgs_importer = BatchOrgsImporter()
             self._orgs_importer._driver = self._driver
             self._orgs_importer._database = self._database
             self._orgs_importer.use_louvain = self.use_louvain
             
-            # Set Neo4j driver on profiler for heap metrics and start sampling
-            if hasattr(self._orgs_importer, 'profiler'):
-                if hasattr(self._orgs_importer.profiler, 'set_neo4j_driver'):
-                    self._orgs_importer.profiler.set_neo4j_driver(self._driver, self._database)
-                if hasattr(self._orgs_importer.profiler, 'start_neo4j_sampling'):
-                    self._orgs_importer.profiler.start_neo4j_sampling()
+            # Enable Neo4j heap profiling now that driver is set
+            # The profiler was initialized in __init__ before driver was available
+            if hasattr(self._people_importer, 'profiler') and self._people_importer.profiler:
+                self._people_importer.profiler.set_neo4j_driver(self._driver, self._database)
+                self._people_importer.profiler.start_neo4j_sampling()
+            if hasattr(self._orgs_importer, 'profiler') and self._orgs_importer.profiler:
+                self._orgs_importer.profiler.set_neo4j_driver(self._driver, self._database)
+                self._orgs_importer.profiler.start_neo4j_sampling()
+        
+        # =====================================================================
+        # EXTENDED CONSTRAINTS AND INDEXES
+        # =====================================================================
+        
+        def _set_extended_constraints(self):
+            """Set constraints for departments and contracts."""
+            queries = [
+                # Departments
+                "CREATE CONSTRAINT department_id IF NOT EXISTS FOR (node:Department) REQUIRE node.id IS UNIQUE",
+                "CREATE INDEX department_category IF NOT EXISTS FOR (node:Department) ON (node.category)",
+                
+                # Contracts
+                "CREATE CONSTRAINT contract_id IF NOT EXISTS FOR (node:Contract) REQUIRE node.id IS UNIQUE",
+                "CREATE CONSTRAINT contract_record_id IF NOT EXISTS FOR (node:ContractRecord) REQUIRE node.id IS UNIQUE",
+                "CREATE INDEX contract_record_contract_id IF NOT EXISTS FOR (node:ContractRecord) ON (node.contractId)",
+                "CREATE INDEX contract_record_vendor_id IF NOT EXISTS FOR (node:ContractRecord) ON (node.vendorId)",
+                
+                # Contract types and procurement types
+                "CREATE CONSTRAINT contract_type_id IF NOT EXISTS FOR (node:ContractType) REQUIRE node.id IS UNIQUE",
+                "CREATE CONSTRAINT procurement_type_id IF NOT EXISTS FOR (node:ProcurementType) REQUIRE node.id IS UNIQUE",
+            ]
             
-            logging.info(f"Batch importers initialized (louvain={self.use_louvain})")
+            with self._driver.session(database=self._database) as session:
+                for query in queries:
+                    try:
+                        session.run(query)
+                    except Exception as e:
+                        logging.warning(f"Constraint warning: {e}")
+            
+            logging.info("Extended constraints set for departments and contracts")
         
         # =====================================================================
-        # PROFILER HELPER METHODS
+        # DEPARTMENT IMPORT
         # =====================================================================
         
-        def _safe_track_step_start(self, step_name: str):
-            """Safely call _track_step_start if available (from ProfiledImporterMixin)."""
-            if hasattr(self, '_track_step_start'):
-                try:
-                    self._track_step_start(step_name)
-                except Exception:
-                    pass
-        
-        def _safe_track_step_end(self, success: bool = True, error: Optional[str] = None):
-            """Safely call _track_step_end if available (from ProfiledImporterMixin)."""
-            if hasattr(self, '_track_step_end'):
-                try:
-                    self._track_step_end(success=success, error=error)
-                except Exception:
-                    pass
+        def _import_departments(self, filepath: str) -> int:
+            """
+            Import departments from CSV.
+            
+            Creates Department nodes with:
+            - id: department name (matches production pattern)
+            - abbreviation
+            - category
+            - source
+            """
+            import pandas as pd
+            
+            df = pd.read_csv(filepath)
+            count = len(df)
+            
+            query = """
+            UNWIND $batch as item
+            MERGE (d:Department {id: item.DEPARTMENT_NAME})
+            SET d.entityId = item.ENTITY_ID,
+                d.abbreviation = item.ABBREVIATION,
+                d.category = item.CATEGORY,
+                d.source = item.SOURCE
+            """
+            
+            batch = df.to_dict('records')
+            
+            with self._driver.session(database=self._database) as session:
+                session.run(query, {'batch': batch})
+            
+            logging.info(f"  Imported {count:,} departments")
+            return count
         
         # =====================================================================
-        # INTEGRATED IMPORT (Main Entry Point)
+        # CONTRACT IMPORT
+        # =====================================================================
+        
+        def _import_contracts(self, filepath: str) -> int:
+            """
+            Import Contract entities from CSV.
+            
+            Creates Contract nodes with:
+            - id: contract number
+            - contractType
+            - names (list)
+            - startDate, endDate
+            """
+            import pandas as pd
+            
+            df = pd.read_csv(filepath)
+            count = len(df)
+            
+            query = """
+            UNWIND $batch as item
+            MERGE (c:Contract {id: item.CONTRACT_ID})
+            SET c.names = split(item.NAMES, '|'),
+                c.contractType = item.CONTRACT_TYPE,
+                c.startDate = item.START_DATE,
+                c.endDate = item.END_DATE
+            
+            WITH c, item
+            MERGE (ct:ContractType {id: item.CONTRACT_TYPE})
+            MERGE (c)-[:HAS_CONTRACT_TYPE]->(ct)
+            
+            WITH c, item
+            MATCH (d:Department {id: item.DEPARTMENT_ID})
+            MERGE (d)-[:ASSIGNS_CONTRACT]->(c)
+            """
+            
+            batch = df.to_dict('records')
+            
+            with self._driver.session(database=self._database) as session:
+                session.run(query, {'batch': batch})
+            
+            logging.info(f"  Imported {count:,} contracts")
+            return count
+        
+        def _import_contract_records(self, filepath: str) -> int:
+            """
+            Import ContractRecord entities from CSV.
+            
+            Creates:
+            - ContractRecord nodes
+            - ContractRecord -[:INCLUDED_IN_CONTRACT]-> Contract
+            - ContractRecord -[:HAS_VENDOR]-> Organization
+            - ContractRecord -[:HAS_PROCUREMENT_TYPE]-> ProcurementType
+            """
+            import pandas as pd
+            
+            df = pd.read_csv(filepath)
+            count = len(df)
+            
+            query = """
+            UNWIND $batch as item
+            MERGE (cr:ContractRecord {id: item.RECORD_ID})
+            SET cr.name = item.NAME,
+                cr.amount = item.AMOUNT,
+                cr.startDate = item.START_DATE,
+                cr.endDate = item.END_DATE,
+                cr.contractId = item.CONTRACT_ID,
+                cr.vendorId = item.VENDOR_ORG_ID,
+                cr.source = item.SOURCE,
+                cr.batchDay = item.BATCH_DAY
+            
+            WITH cr, item
+            MERGE (c:Contract {id: item.CONTRACT_ID})
+            MERGE (cr)-[:INCLUDED_IN_CONTRACT]->(c)
+            
+            WITH cr, item
+            MERGE (pt:ProcurementType {id: item.PROCUREMENT_TYPE})
+            MERGE (cr)-[:HAS_PROCUREMENT_TYPE]->(pt)
+            """
+            
+            batch = df.to_dict('records')
+            
+            with self._driver.session(database=self._database) as session:
+                session.run(query, {'batch': batch})
+            
+            logging.info(f"  Imported {count:,} contract records")
+            return count
+        
+        def _create_address_nodes(self) -> int:
+            """
+            Create Address nodes from Organization.address fields and link via HAS_ADDRESS.
+            
+            This is required for address-based org similarity matching.
+            Organizations with the same address will share an Address node.
+            """
+            # Create unique Address nodes from org addresses
+            create_addresses_query = """
+            MATCH (o:Organization)
+            WHERE o.address IS NOT NULL AND o.address <> ''
+            WITH DISTINCT o.address as address
+            MERGE (a:Address {fullAddress: address})
+            SET a.normalizedAddress = toUpper(trim(address))
+            RETURN count(a) as created
+            """
+            
+            # Link organizations to their addresses
+            link_query = """
+            MATCH (o:Organization)
+            WHERE o.address IS NOT NULL AND o.address <> ''
+            MATCH (a:Address {fullAddress: o.address})
+            MERGE (o)-[:HAS_ADDRESS]->(a)
+            RETURN count(*) as linked
+            """
+            
+            with self._driver.session(database=self._database) as session:
+                # Create addresses
+                r1 = session.run(create_addresses_query).single()
+                created = r1['created'] if r1 else 0
+                
+                # Link orgs to addresses
+                r2 = session.run(link_query).single()
+                linked = r2['linked'] if r2 else 0
+                
+                logging.info(f"  Created {created} unique Address nodes")
+                logging.info(f"  Linked {linked} Organization->Address relationships")
+            
+            return created
+        
+        def _create_contract_vendor_links(self) -> int:
+            """
+            Create ContractRecord -[:HAS_VENDOR]-> Organization relationships.
+            
+            Links contract records to organizations via trueEntityId matching.
+            """
+            query = """
+            MATCH (cr:ContractRecord)
+            WHERE cr.vendorId IS NOT NULL
+            MATCH (o:Organization)
+            WHERE o.trueEntityId = cr.vendorId
+            MERGE (cr)-[r:HAS_VENDOR]->(o)
+            RETURN count(r) as links
+            """
+            
+            with self._driver.session(database=self._database) as session:
+                result = session.run(query).single()
+                count = result['links'] if result else 0
+            
+            logging.info(f"  Created {count:,} ContractRecord->Organization links")
+            return count
+        
+        # =====================================================================
+        # PERSON-DEPARTMENT IMPORT
+        # =====================================================================
+        
+        def _import_person_dept_assignments(self, filepath: str) -> int:
+            """
+            Import PersonRecord -[:WORKS_FOR_DEPARTMENT]-> Department relationships.
+            
+            This creates the blocking signal for person resolution.
+            
+            Relationship properties (matching production employees.py):
+            - employmentType: F or P
+            - salaryType: Salary or Hourly
+            - typicalHours
+            - annualSalary
+            - hourlyRate
+            """
+            import pandas as pd
+            
+            df = pd.read_csv(filepath)
+            count = len(df)
+            
+            query = """
+            UNWIND $batch as item
+            MATCH (pr:PersonRecord {id: item.PERSON_RECORD_ID})
+            MATCH (d:Department {id: item.DEPARTMENT_ID})
+            MERGE (pr)-[r:WORKS_FOR_DEPARTMENT]->(d)
+            SET r.employmentType = item.EMPLOYMENT_TYPE,
+                r.salaryType = item.SALARY_TYPE,
+                r.typicalHours = item.TYPICAL_HOURS,
+                r.annualSalary = item.ANNUAL_SALARY,
+                r.hourlyRate = item.HOURLY_RATE
+            """
+            
+            batch = df.to_dict('records')
+            
+            with self._driver.session(database=self._database) as session:
+                session.run(query, {'batch': batch})
+            
+            logging.info(f"  Created {count:,} PersonRecord->Department links")
+            return count
+        
+        # =====================================================================
+        # CROSS-ENTITY RELATIONSHIPS
+        # =====================================================================
+        
+        def _create_cross_entity_links(self) -> int:
+            """
+            Create relationships between Person and Organization entities.
+            
+            Links PersonRecords with employerId to their Organization.
+            Uses trueEntityId matching since synthetic data has ground truth.
+            """
+            
+            # Method 1: Direct link via employerId = org trueEntityId
+            link_query = """
+            MATCH (pr:PersonRecord)
+            WHERE pr.employerId IS NOT NULL
+            MATCH (o:Organization)
+            WHERE o.trueEntityId = pr.employerId
+            MATCH (pr)-[:RECORD_RESOLVED_TO]->(p:Person)
+            
+            MERGE (p)-[r:WORKS_FOR_ORG]->(o)
+            
+            RETURN count(r) as links
+            """
+            
+            with self._driver.session(database=self._database) as session:
+                result = session.run(link_query).single()
+                count = result['links'] if result else 0
+            
+            logging.info(f"  Created {count:,} Person->Organization links")
+            return count
+        
+        # =====================================================================
+        # MAIN IMPORT METHODS
         # =====================================================================
         
         def import_integrated_data(
@@ -237,37 +530,223 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             
             return self.import_stats
         
+        def import_extended_data(
+            self,
+            person_file: str,
+            org_file: Optional[str] = None,
+            department_file: Optional[str] = None,
+            contract_file: Optional[str] = None,
+            contract_records_file: Optional[str] = None,
+            person_dept_file: Optional[str] = None,
+            batch_day: Optional[int] = None
+        ) -> Dict[str, int]:
+            """
+            Import extended synthetic data including departments and contracts.
+            
+            Import order:
+            1. Departments (needed by contracts and people)
+            2. Organizations (needed by contracts)
+            3. Contracts (entity layer)
+            4. ContractRecords (record layer, links to orgs)
+            5. Persons
+            6. Person-Department relationships
+            7. Cross-entity links (Person->Org)
+            
+            Args:
+                person_file: Path to person records CSV
+                org_file: Path to org records CSV
+                department_file: Path to departments CSV
+                contract_file: Path to contracts CSV
+                contract_records_file: Path to contract records CSV
+                person_dept_file: Path to person-department assignments CSV
+                batch_day: Day to import
+            
+            Returns:
+                Aggregated import statistics
+            """
+            mode = "initial" if batch_day == 0 or batch_day is None else "incremental"
+            day_str = "ALL" if batch_day is None else str(batch_day)
+            
+            logging.info(f"\n{'=' * 70}")
+            logging.info(f"EXTENDED IMPORT - Day {day_str} ({mode})")
+            logging.info(f"{'=' * 70}")
+            
+            # Reset stats
+            self.import_stats = {k: 0 for k in self.import_stats}
+            
+            # === SET EXTENDED CONSTRAINTS ===
+            logging.info("\n--- Setting Extended Constraints ---")
+            self._set_extended_constraints()
+            
+            # === 1. IMPORT DEPARTMENTS ===
+            if department_file:
+                logging.info("\n--- Importing Departments ---")
+                self._safe_track_step_start("import_departments")
+                try:
+                    dept_count = self._import_departments(department_file)
+                    self.import_stats['departments_imported'] = dept_count
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    logging.error(f"Department import failed: {e}")
+                    raise
+            
+            # === 2. IMPORT ORGANIZATIONS ===
+            if org_file:
+                # === 2a. PRE-CREATE ADDRESS NODES (before batch_orgs) ===
+                # This is needed because batch_orgs uses address-based similarity
+                logging.info("\n--- Pre-creating Address Nodes ---")
+                self._safe_track_step_start("create_address_nodes")
+                try:
+                    address_count = self._create_address_nodes_from_csv(org_file, batch_day)
+                    self.import_stats['addresses_created'] = address_count
+                    logging.info(f"  Created {address_count} Address nodes")
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    logging.warning(f"Address node creation failed: {e}")
+                
+                # === 2b. IMPORT ORGS (will link to existing Address nodes) ===
+                logging.info(f"\n--- Importing Organizations (Day {day_str}) ---")
+                self._safe_track_step_start("import_org_records")
+                try:
+                    self._orgs_importer.import_data(
+                        filepath=org_file,
+                        mode=mode,
+                        source="SYNTHETIC",
+                        batch_day=batch_day
+                    )
+                    org_stats = self._orgs_importer.get_import_stats()
+                    self.import_stats['org_records_imported'] = org_stats.get('org_records_imported', 0)
+                    self.import_stats['org_similarity_relationships'] = org_stats.get('org_similarity_relationships', 0)
+                    self.import_stats['org_clusters_created'] = org_stats.get('org_clusters_created', 0)
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    logging.error(f"Organization import failed: {e}")
+                    raise
+                
+                # === 2c. LINK ORGS TO ADDRESS NODES ===
+                logging.info("\n--- Linking Organizations to Addresses ---")
+                self._safe_track_step_start("link_org_addresses")
+                try:
+                    link_count = self._link_orgs_to_addresses()
+                    logging.info(f"  Linked {link_count} Organization->Address relationships")
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    logging.warning(f"Organization-Address linking failed: {e}")
+            
+            # === 3. IMPORT CONTRACTS ===
+            if contract_file:
+                logging.info("\n--- Importing Contracts ---")
+                self._safe_track_step_start("import_contracts")
+                try:
+                    contract_count = self._import_contracts(contract_file)
+                    self.import_stats['contracts_imported'] = contract_count
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    logging.error(f"Contract import failed: {e}")
+                    raise
+            
+            # === 4. IMPORT CONTRACT RECORDS ===
+            if contract_records_file:
+                logging.info("\n--- Importing Contract Records ---")
+                self._safe_track_step_start("import_contract_records")
+                try:
+                    cr_count = self._import_contract_records(contract_records_file)
+                    self.import_stats['contract_records_imported'] = cr_count
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    logging.error(f"Contract records import failed: {e}")
+                    raise
+                
+                # Create contract-vendor links
+                logging.info("\n--- Creating Contract-Vendor Links ---")
+                self._safe_track_step_start("create_contract_vendor_links")
+                try:
+                    vendor_links = self._create_contract_vendor_links()
+                    self.import_stats['contract_vendor_links'] = vendor_links
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    logging.warning(f"Contract-vendor link creation failed: {e}")
+            
+            # === 5. IMPORT PERSONS ===
+            logging.info(f"\n--- Importing Persons (Day {day_str}) ---")
+            self._safe_track_step_start("import_person_records")
+            try:
+                self._people_importer.import_data(
+                    filepath=person_file,
+                    mode=mode,
+                    source="SYNTHETIC",
+                    batch_day=batch_day
+                )
+                person_stats = self._people_importer.get_import_stats()
+                self.import_stats['person_records_imported'] = person_stats.get('person_records_imported', 0)
+                self.import_stats['person_similarity_relationships'] = person_stats.get('person_similarity_relationships', 0)
+                self.import_stats['person_clusters_created'] = person_stats.get('person_clusters_created', 0)
+                self._safe_track_step_end(success=True)
+            except Exception as e:
+                self._safe_track_step_end(success=False, error=str(e))
+                logging.error(f"Person import failed: {e}")
+                raise
+            
+            # === 6. PERSON-DEPARTMENT RELATIONSHIPS ===
+            if person_dept_file:
+                logging.info("\n--- Creating Person-Department Links ---")
+                self._safe_track_step_start("create_person_dept_links")
+                try:
+                    pd_links = self._import_person_dept_assignments(person_dept_file)
+                    self.import_stats['person_dept_links'] = pd_links
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    logging.warning(f"Person-department link creation failed: {e}")
+            
+            # === 7. CROSS-ENTITY LINKS ===
+            if org_file:
+                logging.info("\n--- Creating Cross-Entity Links ---")
+                self._safe_track_step_start("create_cross_entity_links")
+                try:
+                    links = self._create_cross_entity_links()
+                    self.import_stats['cross_entity_links'] = links
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    logging.warning(f"Cross-entity link creation failed: {e}")
+            
+            # === SUMMARY ===
+            logging.info(f"\n{'=' * 70}")
+            logging.info("EXTENDED IMPORT COMPLETE")
+            logging.info(f"{'=' * 70}")
+            for key, value in self.import_stats.items():
+                if value > 0:
+                    logging.info(f"  {key}: {value:,}")
+            
+            return self.import_stats
+        
         # =====================================================================
-        # CROSS-ENTITY RELATIONSHIPS
+        # PROFILER SAFE WRAPPERS
         # =====================================================================
         
-        def _create_cross_entity_links(self) -> int:
-            """
-            Create relationships between Person and Organization entities.
-            
-            Links PersonRecords with employerId to their Organization.
-            Uses trueEntityId matching since synthetic data has ground truth.
-            """
-            
-            # Method 1: Direct link via employerId = org trueEntityId
-            link_query = """
-            MATCH (pr:PersonRecord)
-            WHERE pr.employerId IS NOT NULL
-            MATCH (o:Organization)
-            WHERE o.trueEntityId = pr.employerId
-            MATCH (pr)-[:RECORD_RESOLVED_TO]->(p:Person)
-            
-            MERGE (p)-[r:WORKS_FOR_ORG]->(o)
-            
-            RETURN count(r) as links
-            """
-            
-            with self._driver.session(database=self._database) as session:
-                result = session.run(link_query).single()
-                count = result['links'] if result else 0
-            
-            logging.info(f"  Created {count:,} Person->Organization links")
-            return count
+        def _safe_track_step_start(self, step_name: str):
+            """Safely start tracking a step (if profiler available)."""
+            try:
+                if hasattr(self, '_track_step_start'):
+                    self._track_step_start(step_name)
+            except Exception:
+                pass
+        
+        def _safe_track_step_end(self, success: bool = True, error: str = None):
+            """Safely end tracking a step (if profiler available)."""
+            try:
+                if hasattr(self, '_track_step_end'):
+                    self._track_step_end(success=success, error=error)
+            except Exception:
+                pass
         
         # =====================================================================
         # PROFILER ACCESS (for experiment runner)
@@ -277,13 +756,13 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
         def profiler(self):
             """
             Return an aggregated profiler view for experiment_runner compatibility.
-            
-            Creates a wrapper that combines steps from both batch importers.
             """
             return self._get_aggregated_profiler()
         
         def _get_aggregated_profiler(self):
             """Create aggregated profiler from both batch importers."""
+            import copy
+            from dataclasses import replace as dataclass_replace
             
             class AggregatedProfiler:
                 """Wrapper that aggregates profiler data from multiple importers."""
@@ -292,143 +771,171 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                     self._people = people_importer
                     self._orgs = orgs_importer
                 
-                @property
-                def _steps(self):
-                    """Combine steps from both profilers."""
+                def _get_profiler_steps(self, importer, prefix: str) -> list:
+                    """Extract steps from an importer's profiler."""
                     steps = []
                     
-                    # Org steps first (they run first)
-                    if self._orgs and hasattr(self._orgs, 'profiler') and self._orgs.profiler:
-                        if hasattr(self._orgs.profiler, '_steps'):
-                            for step in self._orgs.profiler._steps:
-                                # Prefix step name if not already prefixed
-                                if not step.step_name.startswith('org_'):
-                                    step.step_name = f"org_{step.step_name}"
-                                steps.append(step)
+                    def maybe_prefix(step_name: str, prefix: str) -> str:
+                        """Only add prefix if step doesn't already have it."""
+                        if step_name.startswith(f"{prefix}_"):
+                            return step_name  # Already prefixed
+                        return f"{prefix}_{step_name}"
                     
-                    # Person steps
-                    if self._people and hasattr(self._people, 'profiler') and self._people.profiler:
-                        if hasattr(self._people.profiler, '_steps'):
-                            for step in self._people.profiler._steps:
-                                # Prefix step name if not already prefixed
-                                if not step.step_name.startswith('person_'):
-                                    step.step_name = f"person_{step.step_name}"
-                                steps.append(step)
+                    # Try to get steps from the importer's profiler
+                    if hasattr(importer, 'profiler') and importer.profiler:
+                        profiler = importer.profiler
+                        if hasattr(profiler, '_steps'):
+                            for step in profiler._steps:
+                                prefixed_name = maybe_prefix(step.step_name, prefix)
+                                try:
+                                    new_step = dataclass_replace(step, step_name=prefixed_name)
+                                except TypeError:
+                                    # Fallback: shallow copy and modify
+                                    new_step = copy.copy(step)
+                                    new_step.step_name = prefixed_name
+                                steps.append(new_step)
+                    # Also check if importer itself has _steps (mixin style)
+                    elif hasattr(importer, '_steps'):
+                        for step in importer._steps:
+                            prefixed_name = maybe_prefix(step.step_name, prefix)
+                            try:
+                                new_step = dataclass_replace(step, step_name=prefixed_name)
+                            except TypeError:
+                                new_step = copy.copy(step)
+                                new_step.step_name = prefixed_name
+                            steps.append(new_step)
                     
                     return steps
                 
-                @property 
+                @property
                 def steps(self):
-                    """Alias for _steps."""
-                    return self._steps
+                    """Combine steps from both profilers."""
+                    all_steps = []
+                    
+                    # Org steps first (they run first)
+                    all_steps.extend(self._get_profiler_steps(self._orgs, 'org'))
+                    
+                    # Then people steps
+                    all_steps.extend(self._get_profiler_steps(self._people, 'person'))
+                    
+                    return all_steps
+                
+                @property
+                def entity_metrics(self):
+                    """Combine entity metrics from both profilers."""
+                    combined = {}
+                    
+                    # Get org entity metrics
+                    if hasattr(self._orgs, 'profiler') and self._orgs.profiler:
+                        if hasattr(self._orgs.profiler, 'entity_metrics'):
+                            for key, value in self._orgs.profiler.entity_metrics.items():
+                                combined[f'org_{key}'] = value
+                    elif hasattr(self._orgs, 'entity_metrics'):
+                        for key, value in self._orgs.entity_metrics.items():
+                            combined[f'org_{key}'] = value
+                    
+                    # Get person entity metrics
+                    if hasattr(self._people, 'profiler') and self._people.profiler:
+                        if hasattr(self._people.profiler, 'entity_metrics'):
+                            for key, value in self._people.profiler.entity_metrics.items():
+                                combined[f'person_{key}'] = value
+                    elif hasattr(self._people, 'entity_metrics'):
+                        for key, value in self._people.entity_metrics.items():
+                            combined[f'person_{key}'] = value
+                    
+                    return combined
                 
                 def get_report(self):
-                    """Generate aggregated report compatible with experiment_runner."""
-                    try:
-                        from .base import ProfilerReport
-                    except ImportError:
-                        from profilers.base import ProfilerReport
+                    """
+                    Generate an aggregated profiler report from both importers.
                     
-                    all_steps = self._steps
+                    Returns a duck-typed object compatible with ProfilerReport interface.
+                    This method is required by experiment_runner_integrated.py.
+                    """
+                    all_steps = self.steps
                     
-                    report = ProfilerReport(
-                        script_name="SyntheticImporter_Aggregated",
-                        entity_type="integrated",
-                        steps=all_steps,
-                        total_steps=len(all_steps),
-                        failed_steps=sum(1 for s in all_steps if not s.success),
-                    )
+                    # Create a simple report object (duck-typed, no import needed)
+                    class SimpleReport:
+                        def __init__(self):
+                            self.script_name = "SyntheticImporter"
+                            self.entity_type = "integrated"
+                            self.day = 0
+                            self.timestamp = ""
+                            self.steps = []
+                            self.total_steps = 0
+                            self.failed_steps = 0
+                            self.total_duration_sec = 0.0
+                            self.total_cpu_time_sec = 0.0
+                            self.avg_cpu_percent = 0.0
+                            self.peak_memory_mb = 0.0
+                            self.memory_delta_mb = 0.0
+                            self.total_io_read_mb = 0.0
+                            self.total_io_write_mb = 0.0
+                            self.heap_used_start_mb = 0.0
+                            self.heap_used_end_mb = 0.0
+                            self.heap_used_peak_mb = 0.0
+                            self.heap_used_delta_mb = 0.0
                     
-                    # Calculate aggregates
+                    report = SimpleReport()
+                    report.steps = all_steps
+                    report.total_steps = len(all_steps)
+                    report.failed_steps = sum(1 for s in all_steps if not s.success)
+                    
+                    # Calculate aggregates from steps
                     if all_steps:
                         report.total_duration_sec = sum(s.duration_sec for s in all_steps)
                         report.total_cpu_time_sec = sum(s.cpu.cpu_time_total_sec for s in all_steps)
                         
-                        total_weighted_cpu = sum(s.cpu.cpu_percent_avg * s.duration_sec for s in all_steps)
+                        # Weighted average CPU percent
                         if report.total_duration_sec > 0:
+                            total_weighted_cpu = sum(
+                                s.cpu.cpu_percent_avg * s.duration_sec for s in all_steps
+                            )
                             report.avg_cpu_percent = total_weighted_cpu / report.total_duration_sec
                         
-                        report.peak_memory_mb = max(s.memory.memory_rss_peak_mb for s in all_steps)
-                        report.memory_delta_mb = sum(s.memory.memory_rss_delta_mb for s in all_steps)
+                        report.peak_memory_mb = max(
+                            (s.memory.memory_rss_peak_mb for s in all_steps), default=0
+                        )
+                        report.memory_delta_mb = sum(
+                            s.memory.memory_rss_delta_mb for s in all_steps
+                        )
+                        report.total_io_read_mb = sum(s.io.io_read_mb for s in all_steps)
+                        report.total_io_write_mb = sum(s.io.io_write_mb for s in all_steps)
                         
                         # Neo4j aggregates
                         neo4j_steps = [s for s in all_steps if s.neo4j.heap_used_start_mb > 0]
                         if neo4j_steps:
                             report.heap_used_start_mb = neo4j_steps[0].neo4j.heap_used_start_mb
                             report.heap_used_end_mb = neo4j_steps[-1].neo4j.heap_used_end_mb
-                            report.heap_used_peak_mb = max(s.neo4j.heap_used_peak_mb for s in neo4j_steps)
-                            report.heap_used_delta_mb = report.heap_used_end_mb - report.heap_used_start_mb
+                            report.heap_used_peak_mb = max(
+                                s.neo4j.heap_used_peak_mb for s in neo4j_steps
+                            )
+                            report.heap_used_delta_mb = (
+                                report.heap_used_end_mb - report.heap_used_start_mb
+                            )
                     
                     return report
-                
-                def start_neo4j_sampling(self):
-                    """Start sampling on both profilers."""
-                    if self._orgs and hasattr(self._orgs, 'profiler') and self._orgs.profiler:
-                        if hasattr(self._orgs.profiler, 'start_neo4j_sampling'):
-                            self._orgs.profiler.start_neo4j_sampling()
-                    if self._people and hasattr(self._people, 'profiler') and self._people.profiler:
-                        if hasattr(self._people.profiler, 'start_neo4j_sampling'):
-                            self._people.profiler.start_neo4j_sampling()
-                
-                def reset(self):
-                    """Reset both profilers."""
-                    if self._orgs and hasattr(self._orgs, 'profiler') and self._orgs.profiler:
-                        if hasattr(self._orgs.profiler, 'reset'):
-                            self._orgs.profiler.reset()
-                    if self._people and hasattr(self._people, 'profiler') and self._people.profiler:
-                        if hasattr(self._people.profiler, 'reset'):
-                            self._people.profiler.reset()
             
             return AggregatedProfiler(self._people_importer, self._orgs_importer)
         
-        def reset_profilers(self):
-            """Reset profilers in both batch importers for a new day."""
-            if self._orgs_importer and hasattr(self._orgs_importer, 'profiler'):
-                if hasattr(self._orgs_importer.profiler, 'reset'):
-                    self._orgs_importer.profiler.reset()
-                # Reset Neo4j profiler snapshots if available
-                if hasattr(self._orgs_importer.profiler, '_neo4j') and self._orgs_importer.profiler._neo4j:
-                    self._orgs_importer.profiler._neo4j.snapshots = []
-                    self._orgs_importer.profiler._neo4j.initial_snapshot = self._orgs_importer.profiler._neo4j._take_snapshot()
-                # Also reset entity_metrics
-                self._orgs_importer.entity_metrics = {k: 0 for k in self._orgs_importer.entity_metrics}
-            
-            if self._people_importer and hasattr(self._people_importer, 'profiler'):
-                if hasattr(self._people_importer.profiler, 'reset'):
-                    self._people_importer.profiler.reset()
-                # Reset Neo4j profiler snapshots if available
-                if hasattr(self._people_importer.profiler, '_neo4j') and self._people_importer.profiler._neo4j:
-                    self._people_importer.profiler._neo4j.snapshots = []
-                    self._people_importer.profiler._neo4j.initial_snapshot = self._people_importer.profiler._neo4j._take_snapshot()
-                # Also reset entity_metrics
-                self._people_importer.entity_metrics = {k: 0 for k in self._people_importer.entity_metrics}
-            
-            # Reset import_stats
-            self.import_stats = {k: 0 for k in self.import_stats}
-            
-            logging.debug("Profilers and metrics reset for new day")
-        
-        @property
-        def entity_metrics(self):
-            """Return combined entity metrics from both importers."""
-            metrics = {}
-            if self._people_importer and hasattr(self._people_importer, 'entity_metrics'):
-                metrics.update(self._people_importer.entity_metrics)
-            if self._orgs_importer and hasattr(self._orgs_importer, 'entity_metrics'):
-                # Prefix org metrics to avoid collision
-                for k, v in self._orgs_importer.entity_metrics.items():
-                    metrics[f'org_{k}'] = v
-            return metrics
+        def get_import_stats(self) -> Dict[str, int]:
+            """Return import statistics for external callers."""
+            return self.import_stats.copy()
     
     return SyntheticImporter
 
 
 # =============================================================================
-# STANDALONE USAGE
+# STANDALONE USAGE - MinimalBaseImporter at module level for import
 # =============================================================================
 
 class MinimalBaseImporter:
-    """Minimal base importer for standalone usage."""
+    """
+    Minimal base importer for standalone usage.
+    
+    Defined at module level so experiment_runner_integrated.py can import it:
+        from .synthetic_importer import synthetic_importer_factory, MinimalBaseImporter
+    """
     
     def __init__(self):
         self._driver = None
@@ -464,9 +971,16 @@ class MinimalBaseImporter:
 
 
 def create_standalone_importer(database: str = "synthetic", use_louvain: bool = True):
-    """Create a standalone synthetic importer."""
-    SyntheticImporter = synthetic_importer_factory(MinimalBaseImporter, "neo4j")
-    return SyntheticImporter(database=database, use_louvain=use_louvain)
+    """
+    Create a standalone SyntheticImporter without requiring full profiler setup.
+    
+    Usage:
+        importer = create_standalone_importer(database="synthetic")
+        importer.connect(uri, user, password)
+        importer.import_extended_data(...)
+    """
+    ImporterClass = synthetic_importer_factory(MinimalBaseImporter, "neo4j")
+    return ImporterClass(database=database, use_louvain=use_louvain)
 
 
 # =============================================================================
@@ -476,31 +990,45 @@ def create_standalone_importer(database: str = "synthetic", use_louvain: bool = 
 if __name__ == '__main__':
     import argparse
     
-    parser = argparse.ArgumentParser(description="Synthetic Data Importer")
-    parser.add_argument('--person-file', required=True, help="Path to person records CSV")
-    parser.add_argument('--org-file', help="Path to org records CSV")
-    parser.add_argument('--day', type=int, default=-1, help="Batch day (-1 for all)")
-    parser.add_argument('--uri', default='bolt://localhost:7687')
-    parser.add_argument('--user', default='neo4j')
-    parser.add_argument('--password', required=True)
-    parser.add_argument('--database', default='synthetic')
-    parser.add_argument('--louvain', action='store_true', default=True)
+    parser = argparse.ArgumentParser(description="Import synthetic data to Neo4j")
+    parser.add_argument('--person-file', required=True, help='Person records CSV')
+    parser.add_argument('--org-file', help='Org records CSV')
+    parser.add_argument('--department-file', help='Departments CSV')
+    parser.add_argument('--contract-file', help='Contracts CSV')
+    parser.add_argument('--contract-records-file', help='Contract records CSV')
+    parser.add_argument('--person-dept-file', help='Person-department assignments CSV')
+    parser.add_argument('--uri', default='bolt://localhost:7687', help='Neo4j URI')
+    parser.add_argument('--user', default='neo4j', help='Neo4j user')
+    parser.add_argument('--password', required=True, help='Neo4j password')
+    parser.add_argument('--database', default='synthetic', help='Database name')
+    parser.add_argument('--batch-day', type=int, default=0, help='Batch day')
+    parser.add_argument('--extended', action='store_true', help='Use extended import')
+    parser.add_argument('--clustering', choices=['wcc', 'louvain'], default='louvain',
+                        help='Clustering algorithm: wcc (faster, aggressive) or louvain (slower, better precision)')
     
     args = parser.parse_args()
     
-    importer = create_standalone_importer(
-        database=args.database, 
-        use_louvain=args.louvain
-    )
+    use_louvain = (args.clustering == 'louvain')
+    importer = create_standalone_importer(database=args.database, use_louvain=use_louvain)
     importer.connect(args.uri, args.user, args.password)
     
-    try:
-        batch_day = None if args.day < 0 else args.day
+    print(f"\nUsing clustering algorithm: {args.clustering.upper()}")
+    
+    if args.extended:
+        stats = importer.import_extended_data(
+            person_file=args.person_file,
+            org_file=args.org_file,
+            department_file=args.department_file,
+            contract_file=args.contract_file,
+            contract_records_file=args.contract_records_file,
+            person_dept_file=args.person_dept_file,
+            batch_day=args.batch_day
+        )
+    else:
         stats = importer.import_integrated_data(
             person_file=args.person_file,
             org_file=args.org_file,
-            batch_day=batch_day
+            batch_day=args.batch_day
         )
-        print(f"\nImport complete: {stats}")
-    finally:
-        importer.close()
+    
+    print(f"\nImport complete: {stats}")

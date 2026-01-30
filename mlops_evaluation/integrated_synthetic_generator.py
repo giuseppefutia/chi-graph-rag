@@ -1,36 +1,52 @@
 """
-Integrated Synthetic Data Generator
+Integrated Experiment Runner for Knowledge Graph MLOps.
 
-Generates synthetic data for ALL entity types with realistic cross-entity
-relationships based on statistics from the real Knowledge Graph.
+This module orchestrates the complete experimental workflow WITH profiling integration.
 
-This generator creates:
-1. Organizations (from licenses + contracts patterns)
-2. People (from owners + employees patterns) 
-3. Cross-entity links (Person → Organization via employerId)
-4. Expected similarity edges for evaluation
-
-The generation order matters:
-- Organizations are generated first
-- People are generated second, with some referencing Organizations
+Workflow:
+1. Load synthetic data (PersonRecords + OrgRecords)
+2. Query Decision Engine with historical metrics
+3. Run profiled importers (captures timing, memory, heap)
+4. Evaluate against ground truth (both entity types)
+5. Store all metrics in MetricsStore
+6. Feed back to Decision Engine for adaptive thresholds
+7. Generate comprehensive reports
 
 Usage:
-    from mlops_evaluation.integrated_synthetic_generator import IntegratedSyntheticGenerator
+    from mlops_evaluation.experiment_runner_integrated import (
+        IntegratedExperimentRunner, IntegratedExperimentConfig
+    )
     
-    generator = IntegratedSyntheticGenerator(diagnostics)
-    generator.generate(num_people=5000, num_orgs=1000)
-    generator.export_all('data/synthetic/')
+    config = IntegratedExperimentConfig(
+        experiment_name="integrated_experiment",
+        person_data_path="data/synthetic/synthetic_person_records.csv",
+        org_data_path="data/synthetic/synthetic_org_records.csv",
+        ground_truth_path="data/synthetic/ground_truth.json",
+        output_dir="results/",
+        neo4j_password="password",
+    )
+    
+    runner = IntegratedExperimentRunner(config)
+    report = runner.run()
 """
 
 import json
-import random
 import logging
 import os
-from dataclasses import dataclass, field
-from typing import Dict, List, Any, Optional, Tuple
+import time
 from collections import defaultdict
+from dataclasses import dataclass, field, asdict
+from datetime import datetime
+from typing import Any, Dict, List, Optional
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s'
+)
+
+# Suppress Neo4j deprecation warnings
+logging.getLogger('neo4j.notifications').setLevel(logging.ERROR)
+logging.getLogger('neo4j').setLevel(logging.WARNING)
 
 
 # =============================================================================
@@ -38,1322 +54,812 @@ logging.basicConfig(level=logging.INFO)
 # =============================================================================
 
 @dataclass
-class TrueOrganization:
-    """Ground truth organization entity."""
-    entity_id: str
-    canonical_name: str
-    industry: str
-    sources: List[str]  # Which sources this org appears in: ['licenses', 'contracts']
+class EntityDayResult:
+    """Results from a single day's update for ONE entity type."""
+    
+    entity_type: str  # "person" or "organization"
+    day: int
+    timestamp: str = ""
+    
+    # Processing stats
+    records_processed: int = 0
+    skipped: bool = False
+    
+    # === PROFILER METRICS - TIMING ===
+    duration_sec: float = 0.0
+    step_count: int = 0
+    failed_steps: int = 0
+    step_timings: Dict[str, float] = field(default_factory=dict)
+    
+    # === PROFILER METRICS - CPU ===
+    cpu_time_total_sec: float = 0.0
+    cpu_time_user_sec: float = 0.0
+    cpu_time_system_sec: float = 0.0
+    cpu_percent_avg: float = 0.0
+    cpu_percent_max: float = 0.0
+    
+    # === PROFILER METRICS - MEMORY ===
+    peak_memory_mb: float = 0.0
+    memory_start_mb: float = 0.0
+    memory_end_mb: float = 0.0
+    memory_delta_mb: float = 0.0
+    
+    # === PROFILER METRICS - I/O ===
+    io_read_mb: float = 0.0
+    io_write_mb: float = 0.0
+    
+    # === PROFILER METRICS - NEO4J HEAP ===
+    heap_used_initial_mb: float = 0.0
+    heap_used_peak_mb: float = 0.0
+    heap_used_delta_mb: float = 0.0
+    
+    # Entity metrics
+    similarity_relationships: int = 0
+    clusters_created: int = 0
+    wcc_component_count: int = 0
+    affected_records: int = 0
+    
+    # Quality metrics (vs ground truth)
+    resolution_precision: float = 0.0
+    resolution_recall: float = 0.0
+    resolution_f1: float = 0.0
+    
+    # Explainability
+    explainability_score: float = 0.0
+    orphan_ratio: float = 0.0
+    singleton_ratio: float = 0.0
+    
+    # Graph state
+    total_records: int = 0
+    total_clusters: int = 0
+    
+    # Decision metrics
+    update_decision: str = ""
+    clustering_algorithm: str = ""
+    decision_reason: str = ""
+    
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
 
 
 @dataclass
-class SyntheticOrgRecord:
-    """A single organization record (may be variation of true org)."""
-    record_id: str
-    true_entity_id: str
-    org_name: str
-    dba_name: Optional[str]
-    address: Optional[str]
-    business_id: Optional[str]
-    source: str  # 'licenses' or 'contracts'
-    batch_day: int
+class IntegratedDayResult:
+    """Results from a single day's update - BOTH entity types."""
     
-    # Source-specific fields
-    license_code: Optional[str] = None
-    department: Optional[str] = None
-    vendor_id: Optional[str] = None
-
-
-@dataclass
-class TruePerson:
-    """Ground truth person entity."""
-    entity_id: str
-    canonical_first: str
-    canonical_middle: Optional[str]
-    canonical_last: str
-    sources: List[str]  # ['OWNERS', 'EMPLOYEES']
-    employer_id: Optional[str] = None  # Links to TrueOrganization.entity_id
-
-
-@dataclass
-class SyntheticPersonRecord:
-    """A single person record (may be variation of true person)."""
-    record_id: str
-    true_entity_id: str
-    first_name: Optional[str]
-    middle_name: Optional[str]
-    last_name: Optional[str]
-    full_name: Optional[str]
-    source: str
-    employer_id: Optional[str]  # Links to organization
-    title: Optional[str]
-    batch_day: int
-
-
-@dataclass
-class ExpectedEdge:
-    """Expected similarity edge based on ground truth (from synthetic_data_generator)."""
-    source_record_id: str
-    target_record_id: str
-    similarity_score: float
-    same_entity: bool  # True if both records belong to same true entity
-    entity_type: str  # 'person' or 'organization'
-
-
-# =============================================================================
-# SIMILARITY COMPUTATION (from synthetic_data_generator.py)
-# =============================================================================
-
-def sorensen_dice_similarity(s1: str, s2: str) -> float:
-    """
-    Compute Sørensen-Dice coefficient between two strings using bigrams.
+    day: int
+    timestamp: str = ""
     
-    This matches the similarity function used in people_cluster.py:
-    apoc.text.sorensenDiceSimilarity(name, node.fullName)
+    # Decision engine results
+    skipped: bool = False
+    skip_reason: str = ""
+    update_decision: str = ""
+    clustering_algorithm: str = ""
+    decision_reason: str = ""
     
-    Args:
-        s1: First string
-        s2: Second string
-        
-    Returns:
-        Similarity score between 0 and 1
-    """
-    if not s1 or not s2:
-        return 0.0
+    # Per-entity results
+    person_result: Optional[EntityDayResult] = None
+    org_result: Optional[EntityDayResult] = None
     
-    # Convert to lowercase bigrams
-    def bigrams(s):
-        s = s.lower()
-        return set(s[i:i+2] for i in range(len(s)-1))
+    # Cross-entity metrics
+    cross_entity_links_created: int = 0
+    cross_entity_links_updated: int = 0
     
-    b1, b2 = bigrams(s1), bigrams(s2)
+    # Extended entity metrics
+    departments_imported: int = 0
+    contracts_imported: int = 0
+    contract_records_imported: int = 0
+    person_dept_links_created: int = 0
+    contract_vendor_links_created: int = 0
+    dept_contract_links_created: int = 0
     
-    if not b1 or not b2:
-        return 0.0
+    # Combined metrics
+    total_duration_sec: float = 0.0
+    total_records_processed: int = 0
     
-    intersection = len(b1 & b2)
-    return (2.0 * intersection) / (len(b1) + len(b2))
-
-
-# =============================================================================
-# NAME VARIATION GENERATOR (from synthetic_data_generator.py)
-# =============================================================================
-
-class NameVariationGenerator:
-    """
-    Generates realistic name variations that preserve similarity.
-    
-    Variations include:
-    - Typos (character substitution, transposition, doubling, dropping)
-    - Abbreviations (typically for middle names only)
-    - Missing middle names
-    - Case variations
-    
-    IMPORTANT: Variations are designed to keep Sørensen-Dice similarity > 0.695
-    so same-entity records will still be linked.
-    """
-    
-    def __init__(
-        self, 
-        typo_rate: float = 0.05,
-        abbreviation_rate: float = 0.05,
-        missing_middle_rate: float = 0.563  # REAL: 56.3% from Chicago data
-    ):
-        self.typo_rate = typo_rate
-        self.abbreviation_rate = abbreviation_rate
-        self.missing_middle_rate = missing_middle_rate
-    
-    def generate_variant(
-        self, 
-        canonical_name: str, 
-        is_middle: bool = False,
-        is_first: bool = False
-    ) -> Optional[str]:
-        """
-        Generate a realistic variant of a canonical name.
-        
-        Args:
-            canonical_name: The canonical (correct) name
-            is_middle: If True, apply higher drop rate and abbreviation
-            is_first: If True, avoid abbreviating first names
-            
-        Returns:
-            Variant name or None if dropped
-        """
-        if canonical_name is None:
-            return None
-        
-        # Middle names have higher drop rate
-        if is_middle and random.random() < self.missing_middle_rate:
-            return None
-        
-        variant = canonical_name
-        
-        # Apply random variation
-        r = random.random()
-        if r < self.typo_rate:
-            variant = self._introduce_typo(variant)
-        elif r < self.typo_rate + self.abbreviation_rate:
-            # Only abbreviate middle names, not first/last (they need to stay similar)
-            if is_middle:
-                variant = self._abbreviate(variant)
-        
-        return variant
-    
-    def _introduce_typo(self, name: str) -> str:
-        """
-        Introduce a single character typo that preserves similarity.
-        
-        Uses multiple typo types from org_synthetic_generator for more variety:
-        - transpose: swap adjacent characters (safest)
-        - substitute: replace with similar-looking character
-        - double: duplicate a character
-        - drop: remove a character
-        """
-        if len(name) < 3:
-            return name  # Too short to typo safely
-        
-        # Weight towards safer typos that preserve more similarity
-        typo_type = random.choices(
-            ['transpose', 'substitute', 'double', 'drop'],
-            weights=[0.4, 0.3, 0.15, 0.15]
-        )[0]
-        
-        pos = random.randint(1, len(name) - 2)  # Avoid first/last char
-        
-        if typo_type == 'transpose' and pos < len(name) - 1:
-            chars = list(name)
-            chars[pos], chars[pos+1] = chars[pos+1], chars[pos]
-            return ''.join(chars)
-            
-        elif typo_type == 'substitute':
-            chars = list(name)
-            # Substitute with a similar-looking letter
-            similar = {
-                'a': 'e', 'e': 'a', 'i': 'y', 'o': 'u', 'u': 'o',
-                'n': 'm', 'm': 'n', 's': 'z', 'c': 'k', 'k': 'c',
-                'A': 'E', 'E': 'A', 'I': 'Y', 'O': 'U', 'U': 'O',
-                'N': 'M', 'M': 'N', 'S': 'Z', 'C': 'K', 'K': 'C'
-            }
-            old_char = chars[pos]
-            new_char = similar.get(old_char, old_char)
-            chars[pos] = new_char
-            return ''.join(chars)
-            
-        elif typo_type == 'double':
-            # Double a character
-            return name[:pos] + name[pos] + name[pos:]
-            
-        elif typo_type == 'drop':
-            # Drop a character (only from middle of name)
-            return name[:pos] + name[pos+1:]
-        
-        return name
-    
-    def _abbreviate(self, name: str) -> str:
-        """Abbreviate to initial (only used for middle names)."""
-        if name and len(name) > 1:
-            return name[0].upper()
-        return name
-
-
-# =============================================================================
-# ORGANIZATION NAME VARIATION (enhanced from org_synthetic_generator.py)
-# =============================================================================
-
-class OrgNameVariationGenerator:
-    """
-    Generates realistic organization name variations.
-    
-    Handles:
-    - Suffix variations (INC ↔ INCORPORATED, CORP ↔ CORPORATION)
-    - Abbreviations (CONSTRUCTION → CONST)
-    - Typos with multiple modes
-    - DBA name generation
-    """
-    
-    # Suffix variations
-    SUFFIX_EXPANSIONS = {
-        'INC': 'INCORPORATED',
-        'CORP': 'CORPORATION', 
-        'CO': 'COMPANY',
-        'LLC': 'L.L.C.',
-        'LTD': 'LIMITED',
-        'SVCS': 'SERVICES',
-        'MGMT': 'MANAGEMENT',
-        'INTL': 'INTERNATIONAL',
-        'NATL': 'NATIONAL',
-    }
-    
-    # Word abbreviations
-    WORD_ABBREVS = {
-        'CONSTRUCTION': 'CONST',
-        'SERVICES': 'SVCS',
-        'MANAGEMENT': 'MGMT',
-        'CORPORATION': 'CORP',
-        'INTERNATIONAL': 'INTL',
-        'NATIONAL': 'NATL',
-        'INCORPORATED': 'INC',
-        'ASSOCIATES': 'ASSOC',
-        'DEVELOPMENT': 'DEV',
-    }
-    
-    def __init__(self, typo_rate: float = 0.05, abbreviation_rate: float = 0.15):
-        self.typo_rate = typo_rate
-        self.abbreviation_rate = abbreviation_rate
-    
-    def generate_variant(self, canonical: str) -> str:
-        """Generate a variation of an organization name."""
-        r = random.random()
-        
-        if r < 0.4:
-            # 40% keep original
-            return canonical
-        elif r < 0.6:
-            # 20% suffix change
-            return self._vary_suffix(canonical)
-        elif r < 0.75:
-            # 15% abbreviation
-            return self._abbreviate_word(canonical)
-        elif r < 0.85:
-            # 10% typo
-            return self._add_typo(canonical)
-        else:
-            # 15% combination
-            result = self._vary_suffix(canonical)
-            if random.random() < 0.3:
-                result = self._add_typo(result)
-            return result
-    
-    def _vary_suffix(self, name: str) -> str:
-        """Expand or contract suffixes."""
-        for short, long in self.SUFFIX_EXPANSIONS.items():
-            if name.endswith(short):
-                return name[:-len(short)] + long
-            if name.endswith(long):
-                return name[:-len(long)] + short
-        return name
-    
-    def _abbreviate_word(self, name: str) -> str:
-        """Abbreviate a word in the name."""
-        for full, abbr in self.WORD_ABBREVS.items():
-            if full in name:
-                return name.replace(full, abbr, 1)
-            if abbr in name:
-                return name.replace(abbr, full, 1)
-        return name
-    
-    def _add_typo(self, name: str) -> str:
-        """Add a realistic typo to a name (enhanced version from org_synthetic_generator)."""
-        if len(name) < 3:
-            return name
-        
-        typo_type = random.choice(['swap', 'double', 'drop', 'substitute'])
-        
-        words = name.split()
-        if not words:
-            return name
-        
-        # Pick a word to modify (not suffix - avoid last word if possible)
-        word_idx = random.randint(0, max(0, len(words) - 2)) if len(words) > 1 else 0
-        word = words[word_idx]
-        
-        if len(word) < 3:
-            return name
-        
-        if typo_type == 'swap' and len(word) > 2:
-            # Swap adjacent characters
-            pos = random.randint(1, len(word) - 2)
-            word = word[:pos] + word[pos+1] + word[pos] + word[pos+2:]
-        elif typo_type == 'double':
-            # Double a character
-            pos = random.randint(0, len(word) - 1)
-            word = word[:pos] + word[pos] + word[pos:]
-        elif typo_type == 'drop':
-            # Drop a character
-            pos = random.randint(1, len(word) - 2)
-            word = word[:pos] + word[pos+1:]
-        elif typo_type == 'substitute':
-            # Substitute similar character
-            subs = {'O': '0', 'I': '1', 'S': '5', 'E': '3', 'A': '4'}
-            for orig, repl in subs.items():
-                if orig in word:
-                    word = word.replace(orig, repl, 1)
-                    break
-        
-        words[word_idx] = word
-        return ' '.join(words)
-
-
-# =============================================================================
-# REAL STATISTICS (defaults from Chicago data analysis)
-# =============================================================================
-
-# People statistics (from 326,111 owners)
-DEFAULT_FIRST_NAMES = [
-    'MICHAEL', 'MICHAEL', 'MICHAEL', 'JOHN', 'JOHN', 'JOHN',
-    'ROBERT', 'ROBERT', 'JAMES', 'JAMES', 'DAVID', 'DAVID',
-    'MARIA', 'MARIA', 'WILLIAM', 'WILLIAM', 'JOSE', 'JOSE',
-    'RICHARD', 'RICHARD', 'THOMAS', 'THOMAS', 'JOSEPH', 'JOSEPH',
-    'DANIEL', 'MARK', 'PAUL', 'ANTHONY', 'GEORGE', 'PETER',
-    'CHARLES', 'BRIAN', 'STEVEN', 'CHRISTOPHER', 'KEVIN', 'JUAN',
-    'MARY', 'ANDREW', 'EDWARD', 'SCOTT', 'JEFFREY', 'MATTHEW',
-    'MOHAMMAD', 'KENNETH', 'TIMOTHY', 'FRANK', 'JENNIFER', 'RONALD',
-]
-
-DEFAULT_LAST_NAMES = [
-    'PATEL', 'PATEL', 'PATEL', 'KIM', 'KIM', 'JOHNSON', 'JOHNSON',
-    'SMITH', 'SMITH', 'WILLIAMS', 'WILLIAMS', 'LEE', 'LEE',
-    'GARCIA', 'GARCIA', 'HERNANDEZ', 'RODRIGUEZ', 'MARTINEZ',
-    'BROWN', 'JONES', 'GONZALEZ', 'PEREZ', 'LOPEZ', 'DAVIS',
-    'NGUYEN', 'JACKSON', 'SANCHEZ', 'MILLER', 'KHAN', 'HARRIS',
-    'THOMAS', 'RAMIREZ', 'TORRES', 'CHEN', 'DIAZ', 'ALI', 'PARK',
-    'WILSON', 'TAYLOR', 'ANDERSON', 'MOORE', 'ROBINSON', 'FLORES',
-]
-
-DEFAULT_TITLES = [
-    'PRESIDENT', 'PRESIDENT', 'PRESIDENT', 'PRESIDENT',
-    'SECRETARY', 'SECRETARY', 'SECRETARY',
-    'SOLE PROPRIETOR', 'SOLE PROPRIETOR',
-    'MANAGING MEMBER', 'INDIVIDUAL', 'OTHER', 'MEMBER',
-    'VICE PRESIDENT', 'SHAREHOLDER', 'PARTNER', 'MANAGER',
-]
-
-# Organization statistics (from licenses + contracts)
-BUSINESS_WORDS = [
-    'CHICAGO', 'COMMUNITY', 'FAMILY', 'UNITED', 'METROPOLITAN',
-    'AMERICAN', 'NEIGHBORHOOD', 'MIDWEST', 'CENTRAL', 'PREMIER',
-]
-
-INDUSTRY_WORDS = [
-    'CONSTRUCTION', 'SERVICES', 'DEMOLITION', 'ENGINEERING',
-    'FOOD', 'RESTAURANT', 'CAFE', 'GROCERY', 'MARKET',
-    'CONSULTING', 'MANAGEMENT', 'SOLUTIONS', 'GROUP',
-    'AUTO', 'REPAIR', 'MEDICAL', 'CLEANING', 'MAINTENANCE',
-]
-
-# Suffix distribution (weighted by real frequencies)
-SUFFIX_WEIGHTS = [
-    ('INC', 0.326),
-    ('LLC', 0.043),
-    ('CORP', 0.028),
-    ('CO', 0.066),
-    ('COMPANY', 0.050),
-    ('CORPORATION', 0.031),
-    ('LIMITED', 0.026),
-    ('SERVICES', 0.053),
-]
-
-# Real departments from contracts
-DEPARTMENTS = [
-    'DEPARTMENT OF FAMILY AND SUPPORT SERVICES',
-    'CHICAGO DEPARTMENT OF TRANSPORTATION',
-    'DEPARTMENT OF HUMAN RESOURCES',
-    'CHICAGO DEPARTMENT OF PUBLIC HEALTH',
-    'DEPARTMENT OF BUILDINGS',
-    'CHICAGO DEPARTMENT OF AVIATION',
-    'DEPARTMENT OF WATER MANAGEMENT',
-    'DEPARTMENT OF HOUSING',
-    'CHICAGO POLICE DEPARTMENT',
-    'CHICAGO FIRE DEPARTMENT',
-]
-
-# Real license codes
-LICENSE_CODES = [
-    ('1010', 'Limited Business License'),
-    ('1006', 'Retail Food Establishment'),
-    ('4404', 'Regulated Business License'),
-    ('1475', 'Consumption on Premises'),
-    ('1781', 'Tobacco'),
-    ('8340', 'Motor Vehicle Services License'),
-    ('1470', 'Tavern'),
-]
-
-
-# =============================================================================
-# INTEGRATED GENERATOR
-# =============================================================================
-
-class IntegratedSyntheticGenerator:
-    """
-    Generates synthetic data for all entity types with cross-entity relationships.
-    
-    ENHANCED FEATURES (merged from standalone generators):
-    - Full NameVariationGenerator with configurable rates
-    - OrgNameVariationGenerator with 4 typo modes
-    - Sørensen-Dice similarity computation
-    - Expected edges for evaluation
-    
-    Key features:
-    - Organizations generated first (can be referenced by people)
-    - People can have employerId linking to organizations
-    - Same organization can appear in multiple sources (licenses + contracts)
-    - Uses real statistics for all distributions
-    """
-    
-    def __init__(self, diagnostics: Dict[str, Any]):
-        """
-        Initialize with diagnostics from graph_diagnostics.py.
-        
-        Args:
-            diagnostics: Output from GraphDiagnosticsCollector.collect_all()
-        """
-        self.diagnostics = diagnostics
-        
-        # Load statistics from diagnostics
-        self._load_statistics()
-        
-        # Initialize variation generators (NEW)
-        self.person_name_generator = NameVariationGenerator(
-            typo_rate=0.05,
-            abbreviation_rate=0.05,
-            missing_middle_rate=self.middle_name_null_rate
-        )
-        self.org_name_generator = OrgNameVariationGenerator(
-            typo_rate=0.05,
-            abbreviation_rate=0.15
-        )
-        
-        # Generated data
-        self.true_organizations: List[TrueOrganization] = []
-        self.org_records: List[SyntheticOrgRecord] = []
-        self.true_people: List[TruePerson] = []
-        self.person_records: List[SyntheticPersonRecord] = []
-        
-        # Expected edges (NEW - for evaluation)
-        self.expected_person_edges: List[ExpectedEdge] = []
-        self.expected_org_edges: List[ExpectedEdge] = []
-        
-        # Cross-reference maps
-        self.org_id_to_entity: Dict[str, TrueOrganization] = {}
-        
-        # Counters
-        self._org_counter = 0
-        self._person_counter = 0
-        
-        # Mode flags
-        self.use_dissimilar_names = False  # For algorithm testing
-        
-        logging.info("IntegratedSyntheticGenerator initialized (ENHANCED VERSION)")
-    
-    def _load_statistics(self):
-        """Load all statistics from diagnostics."""
-        # People statistics
-        people = self.diagnostics.get('people', {})
-        self.people_cluster_sizes = people.get('clustering', {}).get('sizes', [1]*73 + [2]*17 + [3]*5 + [4,5])
-        self.people_cross_source_ratio = people.get('cross_source', {}).get('cross_source_ratio', 0.05)
-        self.middle_name_null_rate = people.get('null_rates', {}).get('middleName', 0.563)
-        
-        # Null rates for people
-        null_rates = people.get('null_rates', {})
-        self.null_first = null_rates.get('firstName', 0.03)
-        self.null_last = null_rates.get('lastName', 0.03)
-        self.null_employer = null_rates.get('employerId', 0.09)
-        self.null_title = null_rates.get('title', 0.0001)
-        
-        # Organization statistics
-        orgs = self.diagnostics.get('organizations', {})
-        self.org_dba_variation_rate = orgs.get('dba_variation_rate', 0.339)
-        
-        # License statistics
-        licenses = self.diagnostics.get('licenses', {})
-        licenses_per_org = licenses.get('organizations', {}).get('licenses_per_org', {})
-        self.license_cluster_sizes = licenses_per_org.get('sizes', [1]*85 + [2]*10 + [3]*3 + [4,5])
-        
-        # Contract statistics
-        contracts = self.diagnostics.get('contracts', {})
-        contracts_per_vendor = contracts.get('vendors', {}).get('contracts_per_vendor', {})
-        self.contract_cluster_sizes = contracts_per_vendor.get('sizes', [1]*39 + [2]*15 + [3]*8 + [4]*5 + [5,6,7])
-        
-        # Cross-entity statistics
-        cross_entity = self.diagnostics.get('cross_entity', {})
-        
-        # Employer coverage: what % of PersonRecords have an employerId
-        person_to_org = cross_entity.get('person_to_org', {})
-        self.employer_coverage_rate = person_to_org.get('employer_coverage_rate', 0.85)
-        
-        # Org source overlap: what % of orgs appear in BOTH contracts and licenses
-        org_overlap = cross_entity.get('org_source_overlap', {})
-        self.org_cross_source_rate = org_overlap.get('overlap_rate_contracts', 0.029)
-        
-        logging.info(f"Loaded statistics:")
-        logging.info(f"  People cross-source ratio: {self.people_cross_source_ratio:.1%}")
-        logging.info(f"  Employer coverage rate: {self.employer_coverage_rate:.1%}")
-        logging.info(f"  Org DBA variation rate: {self.org_dba_variation_rate:.1%}")
-        logging.info(f"  Org cross-source rate: {self.org_cross_source_rate:.1%}")
-        logging.info(f"  Middle name null rate: {self.middle_name_null_rate:.1%}")
-    
-    # =========================================================================
-    # MAIN GENERATION METHOD
-    # =========================================================================
-    
-    def generate(
-        self,
-        num_people: int = 5000,
-        num_orgs: int = 1000,
-        random_seed: Optional[int] = None,
-        compute_expected_edges: bool = True
-    ):
-        """
-        Generate all synthetic data with cross-entity relationships.
-        
-        Args:
-            num_people: Number of true person entities
-            num_orgs: Number of true organization entities
-            random_seed: Random seed for reproducibility
-            compute_expected_edges: Whether to compute expected similarity edges
-        """
-        if random_seed is not None:
-            random.seed(random_seed)
-            logging.info(f"Random seed: {random_seed}")
-        
-        logging.info("=" * 60)
-        logging.info("GENERATING INTEGRATED SYNTHETIC DATA (ENHANCED)")
-        logging.info("=" * 60)
-        
-        if self.use_dissimilar_names:
-            logging.info("⚠️  DISSIMILAR NAMES MODE: Generating unique non-matching names")
-        
-        # Step 1: Generate organizations FIRST (so people can reference them)
-        logging.info(f"\nStep 1: Generating {num_orgs} organizations...")
-        self._generate_organizations(num_orgs)
-        
-        # Step 2: Generate people WITH employer references
-        logging.info(f"\nStep 2: Generating {num_people} people...")
-        self._generate_people(num_people)
-        
-        # Step 3: Assign batch days
-        logging.info("\nStep 3: Assigning batch days...")
-        self._assign_batch_days()
-        
-        # Step 4: Compute expected edges (NEW)
-        if compute_expected_edges:
-            logging.info("\nStep 4: Computing expected similarity edges...")
-            self._compute_expected_edges()
-        
-        logging.info("=" * 60)
-        logging.info("GENERATION COMPLETE")
-        logging.info(f"  Organizations: {len(self.true_organizations)} entities, {len(self.org_records)} records")
-        logging.info(f"  People: {len(self.true_people)} entities, {len(self.person_records)} records")
-        if compute_expected_edges:
-            logging.info(f"  Expected person edges: {len(self.expected_person_edges)}")
-            logging.info(f"  Expected org edges: {len(self.expected_org_edges)}")
-        logging.info("=" * 60)
-    
-    # =========================================================================
-    # ORGANIZATION GENERATION
-    # =========================================================================
-    
-    def _generate_organizations(self, num_orgs: int):
-        """Generate organization entities and records."""
-        for i in range(num_orgs):
-            entity_id = f"TRUE_ORG_{i:06d}"
-            
-            # Determine which sources this org appears in
-            # ~3% appear in BOTH contracts and licenses (cross-source)
-            if random.random() < self.org_cross_source_rate:
-                sources = ['licenses', 'contracts']
-            else:
-                sources = [random.choice(['licenses', 'contracts'])]
-            
-            # Generate canonical name
-            canonical_name, industry = self._generate_org_name()
-            
-            # Create true entity
-            true_org = TrueOrganization(
-                entity_id=entity_id,
-                canonical_name=canonical_name,
-                industry=industry,
-                sources=sources,
-            )
-            self.true_organizations.append(true_org)
-            self.org_id_to_entity[entity_id] = true_org
-            
-            # Generate records for each source
-            for source in sources:
-                if source == 'licenses':
-                    num_records = random.choice(self.license_cluster_sizes)
-                else:
-                    num_records = random.choice(self.contract_cluster_sizes)
-                
-                # Cap at reasonable size for synthetic data
-                num_records = min(num_records, 10)
-                
-                for j in range(num_records):
-                    record = self._generate_org_record(true_org, source, j)
-                    self.org_records.append(record)
-    
-    def _generate_org_name(self) -> Tuple[str, str]:
-        """Generate a realistic organization name."""
-        industry = random.choice(INDUSTRY_WORDS)
-        word = random.choice(BUSINESS_WORDS)
-        
-        # Select weighted suffix
-        suffixes, weights = zip(*SUFFIX_WEIGHTS)
-        suffix = random.choices(suffixes, weights=weights)[0]
-        
-        pattern = random.choice(['word_industry_suffix', 'industry_suffix', 'word_industry'])
-        
-        if pattern == 'word_industry_suffix':
-            name = f"{word} {industry} {suffix}"
-        elif pattern == 'industry_suffix':
-            name = f"{industry} {suffix}"
-        else:
-            name = f"{word} {industry}"
-        
-        return name, industry
-    
-    def _generate_org_record(
-        self, 
-        true_org: TrueOrganization, 
-        source: str, 
-        variation_idx: int
-    ) -> SyntheticOrgRecord:
-        """Generate a single org record with variations."""
-        self._org_counter += 1
-        record_id = f"ORG_REC_{self._org_counter:08d}"
-        
-        # Generate name variation using OrgNameVariationGenerator
-        if variation_idx == 0 or self.use_dissimilar_names:
-            org_name = true_org.canonical_name
-        else:
-            org_name = self.org_name_generator.generate_variant(true_org.canonical_name)
-        
-        # DBA name (33.9% different from legal name)
-        if random.random() < self.org_dba_variation_rate:
-            dba_name = self._generate_dba_name(true_org.canonical_name, true_org.industry)
-        else:
-            dba_name = org_name
-        
-        # Source-specific fields
-        license_code = None
-        department = None
-        vendor_id = None
-        
-        if source == 'licenses':
-            code, desc = random.choice(LICENSE_CODES)
-            license_code = code
-        else:
-            department = random.choice(DEPARTMENTS)
-            vendor_id = self._generate_vendor_id()
-        
-        return SyntheticOrgRecord(
-            record_id=record_id,
-            true_entity_id=true_org.entity_id,
-            org_name=org_name,
-            dba_name=dba_name,
-            address=self._generate_address(),
-            business_id=f"BUS{random.randint(100000, 999999)}",
-            source=source,
-            batch_day=0,  # Assigned later
-            license_code=license_code,
-            department=department,
-            vendor_id=vendor_id,
-        )
-    
-    def _generate_dba_name(self, legal_name: str, industry: str) -> str:
-        """Generate a different DBA name."""
-        patterns = [
-            f"THE {industry} PLACE",
-            f"{random.choice(BUSINESS_WORDS)} {industry}",
-            f"{industry} EXPRESS",
-            f"{industry} CENTER",
-            f"THE {industry} SHOP",
-        ]
-        return random.choice(patterns)
-    
-    def _generate_address(self) -> str:
-        """Generate a realistic address."""
-        number = random.randint(1, 9999)
-        
-        street_names = [
-            "MAIN", "OAK", "MAPLE", "CEDAR", "PINE", "ELM", "WASHINGTON",
-            "LINCOLN", "JACKSON", "MADISON", "CLARK", "STATE", "LAKE",
-            "MICHIGAN", "HALSTED", "ASHLAND", "WESTERN", "PULASKI"
-        ]
-        
-        street_types = ["ST", "AVE", "BLVD", "RD", "DR", "LN", "CT", "PL"]
-        
-        street = random.choice(street_names)
-        street_type = random.choice(street_types)
-        
-        return f"{number} {street} {street_type}"
-    
-    def _generate_vendor_id(self) -> str:
-        """Generate a vendor ID."""
-        return f"V{random.randint(100000, 999999)}"
-    
-    # =========================================================================
-    # PEOPLE GENERATION
-    # =========================================================================
-    
-    def _generate_people(self, num_people: int):
-        """Generate person entities and records with employer links."""
-        # Get list of organization IDs for employer references
-        org_entity_ids = [org.entity_id for org in self.true_organizations]
-        
-        for i in range(num_people):
-            entity_id = f"TRUE_PERSON_{i:06d}"
-            
-            # Determine sources
-            if random.random() < self.people_cross_source_ratio:
-                sources = ['OWNERS', 'EMPLOYEES']
-            else:
-                sources = [random.choice(['OWNERS', 'EMPLOYEES'])]
-            
-            # Determine employer (based on real coverage rate)
-            employer_id = None
-            if org_entity_ids and random.random() < self.employer_coverage_rate:
-                employer_id = random.choice(org_entity_ids)
-            
-            # Generate canonical name
-            first = random.choice(DEFAULT_FIRST_NAMES)
-            last = random.choice(DEFAULT_LAST_NAMES)
-            middle = None if random.random() < self.middle_name_null_rate else random.choice('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
-            
-            # Create true entity
-            true_person = TruePerson(
-                entity_id=entity_id,
-                canonical_first=first,
-                canonical_middle=middle,
-                canonical_last=last,
-                sources=sources,
-                employer_id=employer_id,
-            )
-            self.true_people.append(true_person)
-            
-            # Determine cluster size
-            cluster_size = random.choice(self.people_cluster_sizes)
-            cluster_size = min(cluster_size, 5)  # Cap for synthetic
-            
-            # Generate records
-            for j in range(cluster_size):
-                source = sources[j % len(sources)] if len(sources) > 1 else sources[0]
-                record = self._generate_person_record(true_person, source, j)
-                self.person_records.append(record)
-    
-    def _generate_person_record(
-        self,
-        true_person: TruePerson,
-        source: str,
-        variation_idx: int
-    ) -> SyntheticPersonRecord:
-        """Generate a single person record with variations using NameVariationGenerator."""
-        self._person_counter += 1
-        record_id = f"PERSON_REC_{self._person_counter:08d}"
-        
-        # Apply variations using NameVariationGenerator
-        if variation_idx == 0 or self.use_dissimilar_names:
-            # First record or dissimilar mode: use canonical
-            first = true_person.canonical_first
-            middle = true_person.canonical_middle
-            last = true_person.canonical_last
-        else:
-            # Generate variants with proper flags
-            first = self.person_name_generator.generate_variant(
-                true_person.canonical_first, is_first=True
-            )
-            middle = self.person_name_generator.generate_variant(
-                true_person.canonical_middle, is_middle=True
-            )
-            last = self.person_name_generator.generate_variant(
-                true_person.canonical_last
-            )
-        
-        # Apply additional null rates
-        if random.random() < self.null_first:
-            first = None
-        if random.random() < self.null_last:
-            last = None
-        
-        # Build full name
-        parts = [first, middle, last]
-        full_name = ' '.join(p for p in parts if p) or None
-        
-        # Title (for OWNERS source)
-        title = None
-        if source == 'OWNERS' and random.random() > self.null_title:
-            title = random.choice(DEFAULT_TITLES)
-        
-        return SyntheticPersonRecord(
-            record_id=record_id,
-            true_entity_id=true_person.entity_id,
-            first_name=first,
-            middle_name=middle,
-            last_name=last,
-            full_name=full_name,
-            source=source,
-            employer_id=true_person.employer_id,
-            title=title,
-            batch_day=0,  # Assigned later
-        )
-    
-    # =========================================================================
-    # EXPECTED EDGES COMPUTATION (NEW - from synthetic_data_generator.py)
-    # =========================================================================
-    
-    def _compute_expected_edges(self):
-        """
-        Compute expected similarity edges based on ground truth.
-        
-        Two types of edges:
-        1. True positives: Records from same entity with similarity > 0.695
-        2. False positives: Records from different entities with similarity > 0.695
-        """
-        similarity_threshold = 0.695  # Same threshold as real system
-        
-        # Person edges
-        self._compute_person_edges(similarity_threshold)
-        
-        # Organization edges
-        self._compute_org_edges(similarity_threshold)
-    
-    def _compute_person_edges(self, threshold: float):
-        """Compute expected person similarity edges."""
-        # Group records by entity
-        entity_to_records = defaultdict(list)
-        for rec in self.person_records:
-            entity_to_records[rec.true_entity_id].append(rec)
-        
-        # True positive edges (same entity)
-        for entity_id, entity_records in entity_to_records.items():
-            for i, rec1 in enumerate(entity_records):
-                for rec2 in entity_records[i+1:]:
-                    if rec1.full_name and rec2.full_name:
-                        score = sorensen_dice_similarity(rec1.full_name, rec2.full_name)
-                        if score > threshold:
-                            self.expected_person_edges.append(ExpectedEdge(
-                                source_record_id=rec1.record_id,
-                                target_record_id=rec2.record_id,
-                                similarity_score=score,
-                                same_entity=True,
-                                entity_type='person'
-                            ))
-        
-        # Sample potential false positives
-        all_records_with_names = [r for r in self.person_records if r.full_name]
-        sample_size = min(500, len(all_records_with_names))
-        
-        if sample_size > 1:
-            sampled = random.sample(all_records_with_names, sample_size)
-            for i, rec1 in enumerate(sampled):
-                for rec2 in sampled[i+1:]:
-                    if rec1.true_entity_id != rec2.true_entity_id:
-                        score = sorensen_dice_similarity(rec1.full_name, rec2.full_name)
-                        if score > threshold:
-                            self.expected_person_edges.append(ExpectedEdge(
-                                source_record_id=rec1.record_id,
-                                target_record_id=rec2.record_id,
-                                similarity_score=score,
-                                same_entity=False,
-                                entity_type='person'
-                            ))
-        
-        logging.info(f"Person edges: {len([e for e in self.expected_person_edges if e.same_entity])} true positives, "
-                     f"{len([e for e in self.expected_person_edges if not e.same_entity])} potential false positives")
-    
-    def _compute_org_edges(self, threshold: float):
-        """Compute expected organization similarity edges."""
-        # Group records by entity
-        entity_to_records = defaultdict(list)
-        for rec in self.org_records:
-            entity_to_records[rec.true_entity_id].append(rec)
-        
-        # True positive edges (same entity)
-        for entity_id, entity_records in entity_to_records.items():
-            for i, rec1 in enumerate(entity_records):
-                for rec2 in entity_records[i+1:]:
-                    score = sorensen_dice_similarity(rec1.org_name, rec2.org_name)
-                    if score > threshold:
-                        self.expected_org_edges.append(ExpectedEdge(
-                            source_record_id=rec1.record_id,
-                            target_record_id=rec2.record_id,
-                            similarity_score=score,
-                            same_entity=True,
-                            entity_type='organization'
-                        ))
-        
-        # Sample potential false positives
-        sample_size = min(500, len(self.org_records))
-        
-        if sample_size > 1:
-            sampled = random.sample(self.org_records, sample_size)
-            for i, rec1 in enumerate(sampled):
-                for rec2 in sampled[i+1:]:
-                    if rec1.true_entity_id != rec2.true_entity_id:
-                        score = sorensen_dice_similarity(rec1.org_name, rec2.org_name)
-                        if score > threshold:
-                            self.expected_org_edges.append(ExpectedEdge(
-                                source_record_id=rec1.record_id,
-                                target_record_id=rec2.record_id,
-                                similarity_score=score,
-                                same_entity=False,
-                                entity_type='organization'
-                            ))
-        
-        logging.info(f"Org edges: {len([e for e in self.expected_org_edges if e.same_entity])} true positives, "
-                     f"{len([e for e in self.expected_org_edges if not e.same_entity])} potential false positives")
-    
-    # =========================================================================
-    # BATCH DAY ASSIGNMENT
-    # =========================================================================
-    
-    def _assign_batch_days(self, initial_fraction: float = 0.8, num_days: int = 30):
-        """Assign batch days to all records."""
-        # Organizations
-        org_indices = list(range(len(self.org_records)))
-        random.shuffle(org_indices)
-        
-        num_initial_orgs = int(len(org_indices) * initial_fraction)
-        for i, idx in enumerate(org_indices):
-            if i < num_initial_orgs:
-                self.org_records[idx].batch_day = 0
-            else:
-                self.org_records[idx].batch_day = random.randint(1, num_days)
-        
-        # People
-        person_indices = list(range(len(self.person_records)))
-        random.shuffle(person_indices)
-        
-        num_initial_people = int(len(person_indices) * initial_fraction)
-        for i, idx in enumerate(person_indices):
-            if i < num_initial_people:
-                self.person_records[idx].batch_day = 0
-            else:
-                self.person_records[idx].batch_day = random.randint(1, num_days)
-        
-        # Sort by batch day
-        self.org_records.sort(key=lambda r: r.batch_day)
-        self.person_records.sort(key=lambda r: r.batch_day)
-        
-        logging.info(f"Batch assignment complete: "
-                     f"Orgs - {num_initial_orgs} day 0, {len(org_indices) - num_initial_orgs} days 1-{num_days}; "
-                     f"People - {num_initial_people} day 0, {len(person_indices) - num_initial_people} days 1-{num_days}")
-    
-    # =========================================================================
-    # EXPORT METHODS
-    # =========================================================================
-    
-    def export_all(self, output_dir: str):
-        """Export all generated data to files."""
-        import csv
-        
-        os.makedirs(output_dir, exist_ok=True)
-        
-        # Export records
-        self._export_org_records(os.path.join(output_dir, 'synthetic_org_records.csv'))
-        self._export_person_records(os.path.join(output_dir, 'synthetic_person_records.csv'))
-        
-        # Export ground truth
-        self._export_org_ground_truth(os.path.join(output_dir, 'org_ground_truth.json'))
-        self._export_person_ground_truth(os.path.join(output_dir, 'person_ground_truth.json'))
-        
-        # Export cross-references
-        self._export_cross_references(os.path.join(output_dir, 'cross_references.json'))
-        
-        # Export expected edges (NEW)
-        self._export_expected_edges(os.path.join(output_dir, 'expected_edges.json'))
-        
-        logging.info(f"All data exported to {output_dir}")
-    
-    def _export_org_records(self, filepath: str):
-        """Export organization records to CSV."""
-        import csv
-        
-        fieldnames = [
-            'RECORD_ID', 'TRUE_ENTITY_ID', 'ORG_NAME', 'DBA_NAME', 
-            'ADDRESS', 'BUSINESS_ID', 'DATA_SOURCE', 'BATCH_DAY',
-            'LICENSE_CODE', 'DEPARTMENT', 'VENDOR_ID'
-        ]
-        
-        with open(filepath, 'w', newline='', encoding='utf-8') as f:
-            writer = csv.DictWriter(f, fieldnames=fieldnames)
-            writer.writeheader()
-            
-            for rec in self.org_records:
-                writer.writerow({
-                    'RECORD_ID': rec.record_id,
-                    'TRUE_ENTITY_ID': rec.true_entity_id,
-                    'ORG_NAME': rec.org_name,
-                    'DBA_NAME': rec.dba_name,
-                    'ADDRESS': rec.address,
-                    'BUSINESS_ID': rec.business_id,
-                    'DATA_SOURCE': rec.source,
-                    'BATCH_DAY': rec.batch_day,
-                    'LICENSE_CODE': rec.license_code,
-                    'DEPARTMENT': rec.department,
-                    'VENDOR_ID': rec.vendor_id,
-                })
-        
-        logging.info(f"Exported {len(self.org_records)} org records to {filepath}")
-    
-    def _export_org_ground_truth(self, filepath: str):
-        """Export organization ground truth."""
-        ground_truth = {
-            'metadata': {
-                'num_entities': len(self.true_organizations),
-                'num_records': len(self.org_records),
-                'dba_variation_rate': self.org_dba_variation_rate,
-                'cross_source_rate': self.org_cross_source_rate,
-            },
-            'entities': {
-                org.entity_id: {
-                    'canonical_name': org.canonical_name,
-                    'industry': org.industry,
-                    'sources': org.sources,
-                    'record_ids': [r.record_id for r in self.org_records if r.true_entity_id == org.entity_id],
-                }
-                for org in self.true_organizations
-            }
-        }
-        
-        with open(filepath, 'w') as f:
-            json.dump(ground_truth, f, indent=2)
-        
-        logging.info(f"Exported org ground truth to {filepath}")
-    
-    def _export_person_records(self, filepath: str):
-        """Export person records to CSV."""
-        import csv
-        
-        fieldnames = [
-            'RECORD_ID', 'TRUE_ENTITY_ID', 'FIRST_NAME', 'MIDDLE_NAME', 
-            'LAST_NAME', 'FULL_NAME', 'DATA_SOURCE', 'EMPLOYER_ID', 
-            'TITLE', 'BATCH_DAY'
-        ]
-        
-        with open(filepath, 'w', newline='', encoding='utf-8') as f:
-            writer = csv.DictWriter(f, fieldnames=fieldnames)
-            writer.writeheader()
-            
-            for rec in self.person_records:
-                writer.writerow({
-                    'RECORD_ID': rec.record_id,
-                    'TRUE_ENTITY_ID': rec.true_entity_id,
-                    'FIRST_NAME': rec.first_name,
-                    'MIDDLE_NAME': rec.middle_name,
-                    'LAST_NAME': rec.last_name,
-                    'FULL_NAME': rec.full_name,
-                    'DATA_SOURCE': rec.source,
-                    'EMPLOYER_ID': rec.employer_id,
-                    'TITLE': rec.title,
-                    'BATCH_DAY': rec.batch_day,
-                })
-        
-        logging.info(f"Exported {len(self.person_records)} person records to {filepath}")
-    
-    def _export_person_ground_truth(self, filepath: str):
-        """Export person ground truth."""
-        ground_truth = {
-            'metadata': {
-                'num_entities': len(self.true_people),
-                'num_records': len(self.person_records),
-                'cross_source_ratio': self.people_cross_source_ratio,
-                'employer_coverage_rate': self.employer_coverage_rate,
-                'middle_name_null_rate': self.middle_name_null_rate,
-            },
-            'entities': {
-                person.entity_id: {
-                    'canonical_name': f"{person.canonical_first} {person.canonical_middle or ''} {person.canonical_last}".strip(),
-                    'canonical_first': person.canonical_first,
-                    'canonical_middle': person.canonical_middle,
-                    'canonical_last': person.canonical_last,
-                    'sources': person.sources,
-                    'employer_id': person.employer_id,
-                    'record_ids': [r.record_id for r in self.person_records if r.true_entity_id == person.entity_id],
-                }
-                for person in self.true_people
-            }
-        }
-        
-        with open(filepath, 'w') as f:
-            json.dump(ground_truth, f, indent=2)
-        
-        logging.info(f"Exported person ground truth to {filepath}")
-    
-    def _export_cross_references(self, filepath: str):
-        """Export cross-entity reference information."""
-        # People with employer links
-        people_with_employers = [p for p in self.true_people if p.employer_id]
-        
-        # Organizations in multiple sources
-        cross_source_orgs = [o for o in self.true_organizations if len(o.sources) > 1]
-        
-        cross_refs = {
-            'metadata': {
-                'people_with_employer': len(people_with_employers),
-                'people_employer_rate': len(people_with_employers) / len(self.true_people) if self.true_people else 0,
-                'cross_source_orgs': len(cross_source_orgs),
-                'cross_source_org_rate': len(cross_source_orgs) / len(self.true_organizations) if self.true_organizations else 0,
-            },
-            'person_to_org': {
-                person.entity_id: person.employer_id
-                for person in people_with_employers
-            },
-            'cross_source_orgs': [
-                {
-                    'org_id': org.entity_id,
-                    'name': org.canonical_name,
-                    'sources': org.sources,
-                }
-                for org in cross_source_orgs
-            ]
-        }
-        
-        with open(filepath, 'w') as f:
-            json.dump(cross_refs, f, indent=2)
-        
-        logging.info(f"Exported cross-references to {filepath}")
-    
-    def _export_expected_edges(self, filepath: str):
-        """Export expected similarity edges for evaluation"""
-        expected_edges = {
-            'metadata': {
-                'similarity_threshold': 0.695,
-                'person_edges_total': len(self.expected_person_edges),
-                'person_edges_true_positive': len([e for e in self.expected_person_edges if e.same_entity]),
-                'person_edges_false_positive': len([e for e in self.expected_person_edges if not e.same_entity]),
-                'org_edges_total': len(self.expected_org_edges),
-                'org_edges_true_positive': len([e for e in self.expected_org_edges if e.same_entity]),
-                'org_edges_false_positive': len([e for e in self.expected_org_edges if not e.same_entity]),
-            },
-            'person_edges': [
-                {
-                    'source': e.source_record_id,
-                    'target': e.target_record_id,
-                    'score': round(e.similarity_score, 4),
-                    'same_entity': e.same_entity,
-                }
-                for e in self.expected_person_edges
-            ],
-            'org_edges': [
-                {
-                    'source': e.source_record_id,
-                    'target': e.target_record_id,
-                    'score': round(e.similarity_score, 4),
-                    'same_entity': e.same_entity,
-                }
-                for e in self.expected_org_edges
-            ],
-        }
-        
-        with open(filepath, 'w') as f:
-            json.dump(expected_edges, f, indent=2)
-        
-        logging.info(f"Exported expected edges to {filepath}")
-    
-    def get_statistics(self) -> Dict[str, Any]:
-        """Get summary statistics of generated data."""
-        # People stats
-        people_with_employer = sum(1 for p in self.true_people if p.employer_id)
-        people_cross_source = sum(1 for p in self.true_people if len(p.sources) > 1)
-        
-        # Org stats
-        orgs_cross_source = sum(1 for o in self.true_organizations if len(o.sources) > 1)
-        
-        # Edge stats
-        person_tp = len([e for e in self.expected_person_edges if e.same_entity])
-        person_fp = len([e for e in self.expected_person_edges if not e.same_entity])
-        org_tp = len([e for e in self.expected_org_edges if e.same_entity])
-        org_fp = len([e for e in self.expected_org_edges if not e.same_entity])
-        
+    def to_dict(self) -> Dict[str, Any]:
         return {
-            'organizations': {
-                'num_entities': len(self.true_organizations),
-                'num_records': len(self.org_records),
-                'cross_source_count': orgs_cross_source,
-                'cross_source_rate': orgs_cross_source / len(self.true_organizations) if self.true_organizations else 0,
+            'day': self.day,
+            'timestamp': self.timestamp,
+            'skipped': self.skipped,
+            'skip_reason': self.skip_reason,
+            'update_decision': self.update_decision,
+            'clustering_algorithm': self.clustering_algorithm,
+            'decision_reason': self.decision_reason,
+            'person_result': self.person_result.to_dict() if self.person_result else None,
+            'org_result': self.org_result.to_dict() if self.org_result else None,
+            'cross_entity_links_created': self.cross_entity_links_created,
+            'cross_entity_links_updated': self.cross_entity_links_updated,
+            'departments_imported': self.departments_imported,
+            'contracts_imported': self.contracts_imported,
+            'contract_records_imported': self.contract_records_imported,
+            'person_dept_links_created': self.person_dept_links_created,
+            'contract_vendor_links_created': self.contract_vendor_links_created,
+            'dept_contract_links_created': self.dept_contract_links_created,
+            'total_duration_sec': self.total_duration_sec,
+            'total_records_processed': self.total_records_processed,
+        }
+
+
+@dataclass
+class IntegratedExperimentConfig:
+    """Configuration for an integrated experiment run."""
+    
+    experiment_name: str
+    person_data_path: str
+    org_data_path: Optional[str] = None
+    ground_truth_path: str = ""
+    person_ground_truth_path: str = ""
+    org_ground_truth_path: str = ""
+    output_dir: str = "./results"
+    synthetic_data_path: Optional[str] = None
+    department_data_path: Optional[str] = None
+    contract_data_path: Optional[str] = None
+    contract_records_data_path: Optional[str] = None
+    person_dept_assignments_path: Optional[str] = None
+    department_ground_truth_path: Optional[str] = None
+    contract_ground_truth_path: Optional[str] = None
+    clear_database: bool = False
+    num_days: int = 30
+    initial_load_day: int = 0
+    process_persons: bool = True
+    process_orgs: bool = True
+    process_cross_entity: bool = True
+    process_departments: bool = True
+    process_contracts: bool = True
+    use_department_blocking: bool = False
+    validate_with_contracts: bool = False
+    update_strategy: str = "incremental"
+    clustering_algorithm: str = "adaptive"
+    metrics_store_path: str = "./metrics_store"
+    use_decision_engine: bool = True
+    min_record_delta: int = 50
+    max_staleness_hours: float = 24
+    neo4j_uri: str = "bolt://localhost:7687"
+    neo4j_user: str = "neo4j"
+    neo4j_password: str = "password"
+    neo4j_database: str = "synthetic"
+    enable_wandb: bool = False
+    
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d['neo4j_password'] = '***'
+        return d
+
+
+@dataclass
+class IntegratedExperimentReport:
+    """Complete report from an integrated experiment run."""
+    
+    config: IntegratedExperimentConfig = None
+    strategy: str = ""
+    clustering_algorithm: str = ""
+    start_time: str = ""
+    end_time: str = ""
+    total_duration_sec: float = 0.0
+    total_person_records: int = 0
+    total_org_records: int = 0
+    days_processed: int = 0
+    days_skipped: int = 0
+    person_final_precision: float = 0.0
+    person_final_recall: float = 0.0
+    person_final_f1: float = 0.0
+    person_clusters: int = 0
+    org_final_precision: float = 0.0
+    org_final_recall: float = 0.0
+    org_final_f1: float = 0.0
+    org_clusters: int = 0
+    total_cross_entity_links: int = 0
+    cross_entity_accuracy: float = 0.0
+    total_departments: int = 0
+    total_contracts: int = 0
+    total_contract_records: int = 0
+    total_import_time_sec: float = 0.0
+    max_heap_delta_mb: float = 0.0
+    total_failed_steps: int = 0
+    daily_results: List[IntegratedDayResult] = field(default_factory=list)
+    decisions_made: int = 0
+    algorithm_switches: int = 0
+    anomalies: List[Dict[str, Any]] = field(default_factory=list)
+    
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            'config': self.config.to_dict() if self.config else {},
+            'strategy': self.strategy,
+            'clustering_algorithm': self.clustering_algorithm,
+            'start_time': self.start_time,
+            'end_time': self.end_time,
+            'summary': {
+                'total_duration_sec': round(self.total_duration_sec, 2),
+                'total_person_records': self.total_person_records,
+                'total_org_records': self.total_org_records,
+                'days_processed': self.days_processed,
+                'days_skipped': self.days_skipped,
             },
-            'people': {
-                'num_entities': len(self.true_people),
-                'num_records': len(self.person_records),
-                'with_employer_count': people_with_employer,
-                'employer_coverage_rate': people_with_employer / len(self.true_people) if self.true_people else 0,
-                'cross_source_count': people_cross_source,
-                'cross_source_rate': people_cross_source / len(self.true_people) if self.true_people else 0,
+            'person_quality': {
+                'precision': self.person_final_precision,
+                'recall': self.person_final_recall,
+                'f1': self.person_final_f1,
+                'clusters': self.person_clusters,
+            },
+            'org_quality': {
+                'precision': self.org_final_precision,
+                'recall': self.org_final_recall,
+                'f1': self.org_final_f1,
+                'clusters': self.org_clusters,
             },
             'cross_entity': {
-                'person_org_links': people_with_employer,
+                'total_links': self.total_cross_entity_links,
+                'accuracy': self.cross_entity_accuracy,
             },
-            'expected_edges': {
-                'person_true_positives': person_tp,
-                'person_false_positives': person_fp,
-                'org_true_positives': org_tp,
-                'org_false_positives': org_fp,
+            'extended': {
+                'departments': self.total_departments,
+                'contracts': self.total_contracts,
+                'contract_records': self.total_contract_records,
+                'person_dept_links': sum(d.person_dept_links_created for d in self.daily_results),
+                'contract_vendor_links': sum(d.contract_vendor_links_created for d in self.daily_results),
             },
-            'mode': 'dissimilar' if self.use_dissimilar_names else 'realistic',
+            'profiler': {
+                'total_import_time_sec': self.total_import_time_sec,
+                'max_heap_delta_mb': self.max_heap_delta_mb,
+                'total_failed_steps': self.total_failed_steps,
+            },
+            'daily_results': [d.to_dict() for d in self.daily_results],
+            'decisions_made': self.decisions_made,
+            'algorithm_switches': self.algorithm_switches,
+            'anomalies': self.anomalies,
         }
 
 
 # =============================================================================
-# CLI
+# MAIN RUNNER CLASS
 # =============================================================================
 
-if __name__ == "__main__":
+class IntegratedExperimentRunner:
+    """Orchestrates integrated experiments with Person + Organization support."""
+    
+    def __init__(self, config: IntegratedExperimentConfig):
+        self.config = config
+        self.driver = None
+        self.metrics_store = None
+        self.decision_engine = None
+        self.person_evaluator = None
+        self.org_evaluator = None
+        self.ground_truth = None
+        self.report = IntegratedExperimentReport(config=config)
+        self.report.strategy = config.update_strategy
+        self.report.clustering_algorithm = config.clustering_algorithm
+        self.current_clustering_algorithm = config.clustering_algorithm
+        if self.current_clustering_algorithm == "adaptive":
+            self.current_clustering_algorithm = "louvain"
+        self.previous_clustering_algorithm = self.current_clustering_algorithm
+    
+    def setup(self):
+        """Initialize connections and components."""
+        from neo4j import GraphDatabase
+        
+        logging.info("Setting up experiment runner...")
+        self.driver = GraphDatabase.driver(
+            self.config.neo4j_uri,
+            auth=(self.config.neo4j_user, self.config.neo4j_password)
+        )
+        with self.driver.session(database=self.config.neo4j_database) as session:
+            session.run("RETURN 1")
+        logging.info(f"Connected to Neo4j: {self.config.neo4j_database}")
+        
+        if self.config.clear_database:
+            logging.info("Clearing database...")
+            with self.driver.session(database=self.config.neo4j_database) as session:
+                session.run("MATCH (n) DETACH DELETE n")
+            logging.info("Database cleared")
+        
+        try:
+            try:
+                from .metrics_store import MetricsStore
+            except ImportError:
+                from metrics_store import MetricsStore
+            self.metrics_store = MetricsStore(self.config.metrics_store_path)
+            logging.info("MetricsStore initialized")
+        except ImportError:
+            self.metrics_store = None
+        
+        if self.config.use_decision_engine:
+            try:
+                try:
+                    from .update_decision_engine import UpdateDecisionEngine, SubgraphUpdatePolicy
+                except ImportError:
+                    from update_decision_engine import UpdateDecisionEngine, SubgraphUpdatePolicy
+                default_policies = {
+                    'person': SubgraphUpdatePolicy(subgraph_name='person'),
+                    'organization': SubgraphUpdatePolicy(subgraph_name='organization'),
+                }
+                self.decision_engine = UpdateDecisionEngine(policies=default_policies)
+                logging.info("DecisionEngine initialized")
+            except Exception as e:
+                logging.warning(f"DecisionEngine not available: {e}")
+                self.decision_engine = None
+        
+        try:
+            try:
+                from .evaluation_metrics import EntityResolutionEvaluator
+            except ImportError:
+                from evaluation_metrics import EntityResolutionEvaluator
+            
+            if self.config.person_ground_truth_path and os.path.exists(self.config.person_ground_truth_path):
+                self.person_evaluator = EntityResolutionEvaluator(self.config.person_ground_truth_path)
+                logging.info(f"Loaded person ground truth from {self.config.person_ground_truth_path}")
+            
+            if self.config.org_ground_truth_path and os.path.exists(self.config.org_ground_truth_path):
+                self.org_evaluator = EntityResolutionEvaluator(self.config.org_ground_truth_path)
+                logging.info(f"Loaded org ground truth from {self.config.org_ground_truth_path}")
+        except ImportError:
+            logging.warning("EntityResolutionEvaluator not available")
+        
+        logging.info("Setup complete")
+    
+    def teardown(self):
+        """Clean up connections."""
+        if self.driver:
+            self.driver.close()
+            logging.info("Neo4j connection closed")
+    
+    def _create_profiled_importer(self, use_louvain: bool = True):
+        """Create importer instance."""
+        try:
+            from .synthetic_importer import synthetic_importer_factory, MinimalBaseImporter
+        except ImportError:
+            from synthetic_importer import synthetic_importer_factory, MinimalBaseImporter
+        
+        SyntheticImporter = synthetic_importer_factory(MinimalBaseImporter, "neo4j")
+        importer = SyntheticImporter(database=self.config.neo4j_database, use_louvain=use_louvain)
+        importer._driver = self.driver
+        importer._database = self.config.neo4j_database
+        importer._init_batch_importers()
+        return importer
+    
+    def _extract_profiler_metrics(self, day_result):
+        """Extract comprehensive profiler metrics and apply to day result."""
+        if not hasattr(self.importer, 'profiler') or not self.importer.profiler:
+            return
+        
+        try:
+            report = self.importer.profiler.get_report()
+            all_steps = report.steps if hasattr(report, 'steps') else []
+            org_steps = [s for s in all_steps if s.step_name.startswith('org_')]
+            person_steps = [s for s in all_steps if s.step_name.startswith('person_')]
+            
+            if day_result.org_result and org_steps:
+                self._apply_step_metrics_to_result(day_result.org_result, org_steps, 'org')
+            if day_result.person_result and person_steps:
+                self._apply_step_metrics_to_result(day_result.person_result, person_steps, 'person')
+            
+            if day_result.org_result:
+                day_result.org_result.update_decision = day_result.update_decision
+                day_result.org_result.clustering_algorithm = day_result.clustering_algorithm
+                day_result.org_result.decision_reason = day_result.decision_reason
+            if day_result.person_result:
+                day_result.person_result.update_decision = day_result.update_decision
+                day_result.person_result.clustering_algorithm = day_result.clustering_algorithm
+                day_result.person_result.decision_reason = day_result.decision_reason
+            
+            logging.info(f"  Profiler: org_steps={len(org_steps)}, person_steps={len(person_steps)}")
+        except Exception as e:
+            logging.warning(f"Could not extract profiler metrics: {e}")
+    
+    def _apply_step_metrics_to_result(self, result, steps, entity_prefix: str):
+        """Apply aggregated step metrics to an EntityDayResult."""
+        if not steps:
+            return
+        result.duration_sec = sum(s.duration_sec for s in steps)
+        result.step_count = len(steps)
+        result.failed_steps = sum(1 for s in steps if not s.success)
+        result.step_timings = {s.step_name: s.duration_sec for s in steps}
+        result.cpu_time_total_sec = sum(s.cpu.cpu_time_total_sec for s in steps)
+        result.cpu_time_user_sec = sum(s.cpu.cpu_time_user_sec for s in steps)
+        result.cpu_time_system_sec = sum(s.cpu.cpu_time_system_sec for s in steps)
+        if result.duration_sec > 0:
+            result.cpu_percent_avg = sum(s.cpu.cpu_percent_avg * s.duration_sec for s in steps) / result.duration_sec
+        result.cpu_percent_max = max((s.cpu.cpu_percent_max for s in steps), default=0)
+        result.memory_start_mb = steps[0].memory.memory_rss_start_mb if steps else 0
+        result.memory_end_mb = steps[-1].memory.memory_rss_end_mb if steps else 0
+        result.memory_delta_mb = result.memory_end_mb - result.memory_start_mb
+        result.peak_memory_mb = max((s.memory.memory_rss_peak_mb for s in steps), default=0)
+        result.io_read_mb = sum(s.io.io_read_mb for s in steps)
+        result.io_write_mb = sum(s.io.io_write_mb for s in steps)
+        neo4j_steps = [s for s in steps if s.neo4j.heap_used_start_mb > 0]
+        if neo4j_steps:
+            result.heap_used_initial_mb = neo4j_steps[0].neo4j.heap_used_start_mb
+            result.heap_used_peak_mb = max(s.neo4j.heap_used_peak_mb for s in neo4j_steps)
+            result.heap_used_delta_mb = neo4j_steps[-1].neo4j.heap_used_end_mb - neo4j_steps[0].neo4j.heap_used_start_mb
+        if hasattr(self.importer, 'import_stats'):
+            result.affected_records = self.importer.import_stats.get(f'{entity_prefix}_affected_records', 0)
+    
+    def _process_day(self, day: int, last_person_quality: Dict[str, float], last_org_quality: Dict[str, float]) -> IntegratedDayResult:
+        """Process a single day with both entity types."""
+        logging.info(f"\n{'='*60}")
+        logging.info(f"PROCESSING DAY {day}")
+        logging.info(f"{'='*60}")
+        
+        day_start = time.time()
+        day_result = IntegratedDayResult(day=day, timestamp=datetime.now().isoformat())
+        person_path = self.config.person_data_path or self.config.synthetic_data_path
+        org_path = self.config.org_data_path
+        
+        logging.info(f"\n--- Decision Engine (Day {day}) ---")
+        decision = self._get_decision(day, "person", last_person_quality)
+        
+        recommended_clustering = decision.get('clustering_algorithm', self.current_clustering_algorithm)
+        if recommended_clustering != self.current_clustering_algorithm:
+            logging.info(f"  Switching clustering: {self.current_clustering_algorithm} -> {recommended_clustering}")
+            self.current_clustering_algorithm = recommended_clustering
+            self.importer = self._create_profiled_importer(use_louvain=(recommended_clustering == "louvain"))
+        
+        day_result.update_decision = decision.get('update_decision', '')
+        day_result.clustering_algorithm = recommended_clustering
+        day_result.decision_reason = decision.get('reason', '')
+        
+        logging.info(f"\n--- Importing Data (Day {day}) ---")
+        try:
+            stats = self.importer.import_integrated_data(person_file=person_path, org_file=org_path, batch_day=day)
+            logging.info(f"  Imported: {stats.get('person_records_imported', 0)} persons, {stats.get('org_records_imported', 0)} orgs")
+        except Exception as e:
+            logging.error(f"Import failed: {e}")
+            return day_result
+        
+        if self.config.process_orgs and org_path:
+            logging.info(f"\n--- Organization Evaluation (Day {day}) ---")
+            try:
+                org_result = EntityDayResult(entity_type="organization", day=day, timestamp=datetime.now().isoformat())
+                org_result.records_processed = stats.get('org_records_imported', 0)
+                org_result.similarity_relationships = stats.get('org_similarity_relationships', 0)
+                org_result.clusters_created = stats.get('org_clusters_created', 0)
+                org_result.total_records = self._get_record_count("organization")
+                org_result.total_clusters = self._get_cluster_count("organization")
+                quality = self._evaluate_entity_quality("organization")
+                org_result.resolution_precision = quality.get('precision', 0)
+                org_result.resolution_recall = quality.get('recall', 0)
+                org_result.resolution_f1 = quality.get('f1', 0)
+                logging.info(f"  Organizations: F1={org_result.resolution_f1:.4f}, clusters={org_result.total_clusters}")
+                day_result.org_result = org_result
+            except Exception as e:
+                logging.error(f"Organization evaluation failed: {e}")
+        
+        if self.config.process_persons and person_path:
+            logging.info(f"\n--- Person Evaluation (Day {day}) ---")
+            try:
+                person_result = EntityDayResult(entity_type="person", day=day, timestamp=datetime.now().isoformat())
+                person_result.records_processed = stats.get('person_records_imported', 0)
+                person_result.similarity_relationships = stats.get('person_similarity_relationships', 0)
+                person_result.clusters_created = stats.get('person_clusters_created', 0)
+                person_result.total_records = self._get_record_count("person")
+                person_result.total_clusters = self._get_cluster_count("person")
+                quality = self._evaluate_entity_quality("person")
+                person_result.resolution_precision = quality.get('precision', 0)
+                person_result.resolution_recall = quality.get('recall', 0)
+                person_result.resolution_f1 = quality.get('f1', 0)
+                logging.info(f"  Persons: F1={person_result.resolution_f1:.4f}, clusters={person_result.total_clusters}")
+                day_result.person_result = person_result
+            except Exception as e:
+                logging.error(f"Person evaluation failed: {e}")
+        
+        self._extract_profiler_metrics(day_result)
+        
+        if self.config.process_cross_entity and stats.get('cross_entity_links', 0) > 0:
+            day_result.cross_entity_links_created = stats.get('cross_entity_links', 0)
+        
+        day_result.total_duration_sec = time.time() - day_start
+        day_result.total_records_processed = (
+            (day_result.person_result.records_processed if day_result.person_result else 0) +
+            (day_result.org_result.records_processed if day_result.org_result else 0)
+        )
+        logging.info(f"\nDay {day} complete: {day_result.total_duration_sec:.2f}s, {day_result.total_records_processed} records")
+        return day_result
+    
+    def _count_records_for_day(self, filepath: str, day: int, entity_type: str) -> int:
+        """Count how many records will be imported for a specific day from CSV."""
+        import pandas as pd
+        try:
+            df = pd.read_csv(filepath)
+            if 'batch_day' in df.columns:
+                return len(df[df['batch_day'] == day])
+            elif 'BATCH_DAY' in df.columns:
+                return len(df[df['BATCH_DAY'] == day])
+            return len(df) if day == 0 else 0
+        except Exception as e:
+            logging.warning(f"Could not count records from {filepath}: {e}")
+            return 0
+    
+    def _get_decision(self, day: int, entity_type: str, last_quality: Dict[str, float]) -> Dict[str, Any]:
+        """Query decision engine for update strategy."""
+        if not self.config.use_decision_engine or not self.decision_engine:
+            return {'update_decision': self.config.update_strategy, 'clustering_algorithm': self.current_clustering_algorithm, 'reason': 'Decision engine disabled'}
+        
+        try:
+            try:
+                from .update_decision_engine import ExplainabilitySnapshot, DataChangeMetrics
+            except ImportError:
+                from update_decision_engine import ExplainabilitySnapshot, DataChangeMetrics
+            
+            if day == 0:
+                logging.info(f"  Decision Engine: incremental (clustering: {self.current_clustering_algorithm})")
+                logging.info(f"    Reason: Day 0 - Initial load")
+                return {'update_decision': 'incremental', 'clustering_algorithm': self.current_clustering_algorithm, 'reason': 'Day 0 - Initial load (always process)'}
+            
+            baseline_records = self._get_record_count(entity_type)
+            filepath = self.config.person_data_path if entity_type == "person" else self.config.org_data_path
+            new_records_count = self._count_records_for_day(filepath, day, entity_type) if filepath else 0
+            current_records = baseline_records + new_records_count
+            
+            change_metrics = DataChangeMetrics.compute(current_count=current_records, baseline_count=baseline_records)
+            total_records = max(1, current_records)
+            resolved = self._get_resolved_count(entity_type)
+            clusters = self._get_cluster_count(entity_type)
+            
+            current_state = ExplainabilitySnapshot(
+                entity_coverage=resolved / total_records,
+                orphan_ratio=last_quality.get('orphan_ratio', 0.5),
+                cluster_modularity=0.5,
+                singleton_ratio=0.3,
+                avg_cluster_size=resolved / max(1, clusters),
+                subgraph_staleness={entity_type: day * 24.0},
+                resolution_completeness=resolved / total_records,
+            )
+            baseline_state = ExplainabilitySnapshot(entity_coverage=1 - last_quality.get('orphan_ratio', 0.5), orphan_ratio=last_quality.get('orphan_ratio', 0.5)) if day > 0 else None
+            
+            result = self.decision_engine.evaluate(subgraph=entity_type, current_state=current_state, baseline_state=baseline_state, change_metrics=change_metrics, historical_precision=last_quality.get('precision', 0.5))
+            
+            update_decision = result.update_decision.value
+            if update_decision == 'skip':
+                update_decision = 'incremental'
+                reason = f"Processing (engine suggested skip: {result.update_reason})"
+            else:
+                reason = result.update_reason
+            
+            logging.info(f"Decision for '{entity_type}': DecisionResult(update={update_decision}, clustering={result.clustering_algorithm.value})")
+            logging.info(f"  Decision Engine: {update_decision} (clustering: {result.clustering_algorithm.value})")
+            logging.info(f"    Reason: {reason}")
+            if result.clustering_reason:
+                logging.info(f"    Clustering: {result.clustering_reason}")
+            
+            return {'update_decision': update_decision, 'clustering_algorithm': result.clustering_algorithm.value, 'reason': reason, 'clustering_reason': result.clustering_reason, 'record_delta': result.record_delta}
+        except Exception as e:
+            logging.warning(f"Decision engine error: {e}, using defaults")
+            return {'update_decision': self.config.update_strategy, 'clustering_algorithm': self.current_clustering_algorithm, 'reason': f'Fallback due to error: {e}'}
+    
+    def _evaluate_entity_quality(self, entity_type: str, importer=None) -> Dict[str, float]:
+        """Evaluate clustering quality against ground truth."""
+        evaluator = self.person_evaluator if entity_type == "person" else self.org_evaluator
+        if not evaluator:
+            return {'precision': 0, 'recall': 0, 'f1': 0, 'explainability': 0, 'orphan_ratio': 1}
+        
+        clusters = {}
+        with self.driver.session(database=self.config.neo4j_database) as session:
+            if entity_type == "person":
+                result = session.run('MATCH (pr:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person) RETURN p.clusterId as cluster_id, collect(pr.id) as record_ids')
+            else:
+                result = session.run('MATCH (o:Organization)-[:BELONGS_TO_ORG_GROUP]->(og:OrganizationGroup) RETURN og.clusterId as cluster_id, collect(o.id) as record_ids')
+            for record in result:
+                clusters[record['cluster_id']] = record['record_ids']
+        
+        if not clusters:
+            return {'precision': 0, 'recall': 0, 'f1': 0, 'explainability': 0, 'orphan_ratio': 1}
+        
+        metrics = evaluator.evaluate_clusters(clusters)
+        total_records = self._get_record_count(entity_type)
+        resolved = self._get_resolved_count(entity_type)
+        orphan_ratio = (total_records - resolved) / max(1, total_records)
+        explainability = (1 - orphan_ratio) * 0.7 + min(1.0, metrics.f1_score) * 0.3
+        return {'precision': metrics.precision, 'recall': metrics.recall, 'f1': metrics.f1_score, 'explainability': explainability, 'orphan_ratio': orphan_ratio}
+    
+    def _calculate_cross_entity_accuracy(self) -> float:
+        """Calculate accuracy of Person -> Organization links against ground truth."""
+        query = """
+        MATCH (pr:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person)-[r:WORKS_FOR_ORG]->(o:Organization)
+        WHERE pr.employerId IS NOT NULL
+        WITH pr, p, o, pr.employerId as expected_org_id
+        WITH p, o, expected_org_id, CASE WHEN o.trueEntityId = expected_org_id THEN 1 ELSE 0 END as is_correct
+        RETURN count(*) as total_links, sum(is_correct) as correct_links
+        """
+        try:
+            with self.driver.session(database=self.config.neo4j_database) as session:
+                result = session.run(query).single()
+                if result:
+                    total = result['total_links'] or 0
+                    correct = result['correct_links'] or 0
+                    if total > 0:
+                        accuracy = correct / total
+                        logging.info(f"  Cross-entity accuracy: {correct}/{total} = {accuracy:.4f}")
+                        return accuracy
+        except Exception as e:
+            logging.warning(f"Could not calculate cross-entity accuracy: {e}")
+        return 0.0
+    
+    def _get_record_count(self, entity_type: str) -> int:
+        label = "PersonRecord" if entity_type == "person" else "Organization"
+        with self.driver.session(database=self.config.neo4j_database) as session:
+            result = session.run(f"MATCH (n:{label}) RETURN count(n) as c").single()
+            return result['c'] if result else 0
+    
+    def _get_cluster_count(self, entity_type: str) -> int:
+        label = "Person" if entity_type == "person" else "OrganizationGroup"
+        with self.driver.session(database=self.config.neo4j_database) as session:
+            result = session.run(f"MATCH (n:{label}) RETURN count(n) as c").single()
+            return result['c'] if result else 0
+    
+    def _get_resolved_count(self, entity_type: str) -> int:
+        query = "MATCH (r:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person) RETURN count(r) as c" if entity_type == "person" else "MATCH (o:Organization)-[:BELONGS_TO_ORG_GROUP]->(og:OrganizationGroup) RETURN count(o) as c"
+        with self.driver.session(database=self.config.neo4j_database) as session:
+            result = session.run(query).single()
+            return result['c'] if result else 0
+    
+    def run(self) -> IntegratedExperimentReport:
+        """Run the complete experiment."""
+        logging.info("=" * 70)
+        logging.info("STARTING INTEGRATED EXPERIMENT")
+        logging.info(f"Experiment: {self.config.experiment_name}")
+        logging.info(f"Strategy: {self.config.update_strategy}")
+        logging.info(f"Days: {self.config.num_days}")
+        logging.info("=" * 70)
+        
+        self.report.start_time = datetime.now().isoformat()
+        experiment_start = time.time()
+        
+        try:
+            self.setup()
+            self.importer = self._create_profiled_importer(use_louvain=(self.current_clustering_algorithm == "louvain"))
+            last_person_quality = {'precision': 0.5, 'recall': 0.5, 'f1': 0.5, 'orphan_ratio': 0.5}
+            last_org_quality = {'precision': 0.5, 'recall': 0.5, 'f1': 0.5, 'orphan_ratio': 0.5}
+            
+            for day in range(self.config.num_days):
+                try:
+                    day_result = self._process_day(day=day, last_person_quality=last_person_quality, last_org_quality=last_org_quality)
+                    self.report.daily_results.append(day_result)
+                    if day_result.skipped:
+                        self.report.days_skipped += 1
+                    else:
+                        self.report.days_processed += 1
+                    if day_result.person_result:
+                        last_person_quality = {'precision': day_result.person_result.resolution_precision, 'recall': day_result.person_result.resolution_recall, 'f1': day_result.person_result.resolution_f1, 'orphan_ratio': day_result.person_result.orphan_ratio}
+                        self.report.total_person_records += day_result.person_result.records_processed
+                    if day_result.org_result:
+                        last_org_quality = {'precision': day_result.org_result.resolution_precision, 'recall': day_result.org_result.resolution_recall, 'f1': day_result.org_result.resolution_f1, 'orphan_ratio': day_result.org_result.orphan_ratio}
+                        self.report.total_org_records += day_result.org_result.records_processed
+                except Exception as e:
+                    logging.error(f"Day {day} failed: {e}")
+                    self.report.days_skipped += 1
+            
+            self.report.end_time = datetime.now().isoformat()
+            self.report.total_duration_sec = time.time() - experiment_start
+            self._compute_final_metrics()
+        finally:
+            self.teardown()
+        
+        return self.report
+    
+    def _compute_final_metrics(self):
+        """Compute summary metrics from daily results."""
+        if not self.report.daily_results:
+            return
+        last_day = self.report.daily_results[-1]
+        if last_day.person_result:
+            self.report.person_final_precision = last_day.person_result.resolution_precision
+            self.report.person_final_recall = last_day.person_result.resolution_recall
+            self.report.person_final_f1 = last_day.person_result.resolution_f1
+            self.report.person_clusters = last_day.person_result.total_clusters
+        if last_day.org_result:
+            self.report.org_final_precision = last_day.org_result.resolution_precision
+            self.report.org_final_recall = last_day.org_result.resolution_recall
+            self.report.org_final_f1 = last_day.org_result.resolution_f1
+            self.report.org_clusters = last_day.org_result.total_clusters
+        
+        self.report.total_cross_entity_links = sum(d.cross_entity_links_created for d in self.report.daily_results)
+        self.report.cross_entity_accuracy = self._calculate_cross_entity_accuracy()
+        self.report.total_import_time_sec = sum(d.total_duration_sec for d in self.report.daily_results)
+        heap_deltas = []
+        for d in self.report.daily_results:
+            if d.person_result:
+                heap_deltas.append(d.person_result.heap_used_delta_mb)
+            if d.org_result:
+                heap_deltas.append(d.org_result.heap_used_delta_mb)
+        self.report.max_heap_delta_mb = max(heap_deltas) if heap_deltas else 0
+    
+    def save_report(self, suffix: str = "") -> str:
+        """Save report to JSON file."""
+        os.makedirs(self.config.output_dir, exist_ok=True)
+        filename = f"integrated_report_{self.config.experiment_name}"
+        if suffix:
+            filename += f"_{suffix}"
+        filename += f"_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+        filepath = os.path.join(self.config.output_dir, filename)
+        with open(filepath, 'w') as f:
+            json.dump(self.report.to_dict(), f, indent=2, default=str)
+        logging.info(f"Report saved to {filepath}")
+        return filepath
+    
+    def print_summary(self):
+        """Print experiment summary."""
+        print("\n" + "=" * 70)
+        print("INTEGRATED EXPERIMENT COMPLETE")
+        print("=" * 70)
+        print(f"Experiment: {self.config.experiment_name}")
+        print(f"Strategy: {self.report.strategy}")
+        print(f"Duration: {self.report.total_duration_sec:.2f} seconds")
+        print(f"\n--- Person Entity Resolution ---")
+        print(f"Records: {self.report.total_person_records:,}")
+        print(f"Clusters: {self.report.person_clusters:,}")
+        print(f"Precision: {self.report.person_final_precision:.4f}")
+        print(f"Recall: {self.report.person_final_recall:.4f}")
+        print(f"F1: {self.report.person_final_f1:.4f}")
+        print(f"\n--- Organization Entity Resolution ---")
+        print(f"Records: {self.report.total_org_records:,}")
+        print(f"Clusters: {self.report.org_clusters:,}")
+        print(f"Precision: {self.report.org_final_precision:.4f}")
+        print(f"Recall: {self.report.org_final_recall:.4f}")
+        print(f"F1: {self.report.org_final_f1:.4f}")
+        print(f"\n--- Cross-Entity ---")
+        print(f"WORKS_FOR_ORG links: {self.report.total_cross_entity_links:,}")
+        print(f"Cross-entity accuracy: {self.report.cross_entity_accuracy:.4f}")
+        print(f"\n--- Decision Engine ---")
+        print(f"Days processed: {self.report.days_processed}")
+        print(f"Days skipped: {self.report.days_skipped}")
+        for day_result in self.report.daily_results:
+            if day_result.skipped:
+                print(f"  Day {day_result.day}: SKIPPED - {day_result.skip_reason}")
+            else:
+                print(f"  Day {day_result.day}: {day_result.update_decision} (clustering: {day_result.clustering_algorithm})")
+        print(f"\n--- Performance ---")
+        print(f"Max heap delta: {self.report.max_heap_delta_mb:.1f} MB")
+        print("=" * 70 + "\n")
+
+
+def main():
     import argparse
-    
-    parser = argparse.ArgumentParser(
-        description="Generate integrated synthetic data with cross-entity relationships (ENHANCED)"
-    )
-    parser.add_argument('--diagnostics', required=True,
-                        help='Path to graph_diagnostics.json')
-    parser.add_argument('--output-dir', default='./synthetic_data',
-                        help='Output directory')
-    parser.add_argument('--num-people', type=int, default=5000,
-                        help='Number of person entities')
-    parser.add_argument('--num-orgs', type=int, default=1000,
-                        help='Number of organization entities')
-    parser.add_argument('--seed', type=int, default=42,
-                        help='Random seed')
-    parser.add_argument('--dissimilar', action='store_true',
-                        help='Generate dissimilar names (for algorithm testing)')
-    parser.add_argument('--no-edges', action='store_true',
-                        help='Skip expected edge computation (faster)')
-    
+    parser = argparse.ArgumentParser(description="Run integrated experiment with Person + Organization support")
+    parser.add_argument('--person-data', required=True, help='Path to person records CSV')
+    parser.add_argument('--org-data', default=None, help='Path to org records CSV')
+    parser.add_argument('--person-ground-truth', required=True, help='Path to person_ground_truth.json')
+    parser.add_argument('--org-ground-truth', default=None, help='Path to org_ground_truth.json')
+    parser.add_argument('--output-dir', default='./results', help='Output directory')
+    parser.add_argument('--strategy', choices=['incremental', 'full_rebuild', 'adaptive'], default='incremental')
+    parser.add_argument('--clustering', choices=['wcc', 'louvain', 'adaptive'], default='louvain')
+    parser.add_argument('--num-days', type=int, default=30)
+    parser.add_argument('--persons-only', action='store_true', help='Process only persons')
+    parser.add_argument('--orgs-only', action='store_true', help='Process only organizations')
+    parser.add_argument('--no-cross-entity', action='store_true', help='Skip cross-entity linking')
+    parser.add_argument('--uri', default='bolt://localhost:7687')
+    parser.add_argument('--user', default='neo4j')
+    parser.add_argument('--password', required=True)
+    parser.add_argument('--database', default='synthetic')
+    parser.add_argument('--clear', action='store_true', help='Clear database before running')
+    parser.add_argument('--experiment-name', default=None)
+    parser.add_argument('--enable-wandb', action='store_true')
     args = parser.parse_args()
     
-    # Load diagnostics
-    with open(args.diagnostics) as f:
-        diagnostics = json.load(f)
-    
-    # Generate
-    generator = IntegratedSyntheticGenerator(diagnostics)
-    generator.use_dissimilar_names = args.dissimilar
-    
-    generator.generate(
-        num_people=args.num_people,
-        num_orgs=args.num_orgs,
-        random_seed=args.seed,
-        compute_expected_edges=not args.no_edges
+    experiment_name = args.experiment_name or f"integrated_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    config = IntegratedExperimentConfig(
+        experiment_name=experiment_name,
+        person_data_path=args.person_data,
+        org_data_path=args.org_data,
+        person_ground_truth_path=args.person_ground_truth,
+        org_ground_truth_path=args.org_ground_truth or "",
+        output_dir=args.output_dir,
+        clear_database=args.clear,
+        num_days=args.num_days,
+        update_strategy=args.strategy,
+        clustering_algorithm=args.clustering,
+        process_persons=not args.orgs_only,
+        process_orgs=not args.persons_only and args.org_data is not None,
+        process_cross_entity=not args.no_cross_entity,
+        neo4j_uri=args.uri,
+        neo4j_user=args.user,
+        neo4j_password=args.password,
+        neo4j_database=args.database,
+        enable_wandb=args.enable_wandb,
     )
-    
-    # Export
-    generator.export_all(args.output_dir)
-    
-    # Print statistics
-    stats = generator.get_statistics()
-    print("\n" + "=" * 60)
-    print("GENERATION STATISTICS (ENHANCED VERSION)")
-    print("=" * 60)
-    print(f"\nOrganizations:")
-    print(f"  Entities: {stats['organizations']['num_entities']:,}")
-    print(f"  Records: {stats['organizations']['num_records']:,}")
-    print(f"  Cross-source: {stats['organizations']['cross_source_rate']:.1%}")
-    
-    print(f"\nPeople:")
-    print(f"  Entities: {stats['people']['num_entities']:,}")
-    print(f"  Records: {stats['people']['num_records']:,}")
-    print(f"  With employer: {stats['people']['employer_coverage_rate']:.1%}")
-    print(f"  Cross-source: {stats['people']['cross_source_rate']:.1%}")
-    
-    print(f"\nCross-Entity Links:")
-    print(f"  Person → Org: {stats['cross_entity']['person_org_links']:,}")
-    
-    print(f"\nExpected Edges:")
-    print(f"  Person TP: {stats['expected_edges']['person_true_positives']:,}")
-    print(f"  Person FP: {stats['expected_edges']['person_false_positives']:,}")
-    print(f"  Org TP: {stats['expected_edges']['org_true_positives']:,}")
-    print(f"  Org FP: {stats['expected_edges']['org_false_positives']:,}")
-    
-    print(f"\nMode: {stats['mode']}")
-    print("=" * 60)
+    runner = IntegratedExperimentRunner(config)
+    report = runner.run()
+    runner.save_report()
+    runner.print_summary()
+
+
+if __name__ == "__main__":
+    main()

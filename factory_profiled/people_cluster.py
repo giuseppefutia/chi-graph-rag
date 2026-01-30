@@ -1,10 +1,71 @@
 """
+DEPRECATED: Use batch_people.py instead.
+
+This script is kept for reference only. The batch scripts provide:
+- Incremental update support
+- Configurable clustering (WCC/Louvain)
+- Better profiling integration
+- Cross-entity relationship handling
+- Affected record detection and subgraph re-clustering
+
+Migration:
+    # Old (this script)
+    python people_cluster.py --password PWD
+    
+    # New (batch script) - Initial load
+    python -m factory_profiled.batch_people --mode initial --password PWD
+    
+    # New (batch script) - Incremental update
+    python -m factory_profiled.batch_people --mode incremental --password PWD
+    
+    # New (batch script) - With Louvain (default)
+    python -m factory_profiled.batch_people --mode initial --password PWD
+    
+    # New (batch script) - With WCC
+    # Set importer.use_louvain = False before import
+
+Key Differences:
+    - This script runs BOTH WCC and Louvain sequentially (for comparison)
+    - batch_people.py runs ONE algorithm (configurable via use_louvain flag)
+    - batch_people.py supports incremental updates with affected-record detection
+    - batch_people.py has better profiling integration
+
+Similarity Configuration (SAME in both):
+    - Threshold: 0.695 (Sørensen-Dice)
+    - Fulltext fuzzy: ~0.65
+
+===============================================================================
+ORIGINAL DOCSTRING:
+===============================================================================
 Chicago People Clustering (Entity Resolution) - Profiled Version
+===============================================================================
 """
+
+import warnings
+warnings.warn(
+    "people_cluster.py is DEPRECATED. Use batch_people.py instead. "
+    "The similarity threshold (0.695) and matching logic are preserved.",
+    DeprecationWarning,
+    stacklevel=2
+)
 
 
 def chi_people_similarity_factory_profiled(base_importer_cls, backend: str):
-    """Profiled version of chi_people_similarity_factory (Entity Resolution)"""
+    """
+    DEPRECATED: Use chi_batch_people_importer_factory_profiled from batch_people.py instead.
+    
+    This factory is kept for backward compatibility only.
+    
+    Note: This script runs BOTH WCC and Louvain for comparison purposes.
+    The batch script runs only one algorithm (configurable).
+    """
+    warnings.warn(
+        "chi_people_similarity_factory_profiled is deprecated. "
+        "Use chi_batch_people_importer_factory_profiled from batch_people.py instead.",
+        DeprecationWarning,
+        stacklevel=2
+    )
+    
     import logging
     from profilers import ProfiledImporterMixin
 
@@ -18,8 +79,9 @@ def chi_people_similarity_factory_profiled(base_importer_cls, backend: str):
                 "ChicagoPeopleSimilarity",
                 enable_wandb=True,
                 entity_type="person",
-                tags=["clustering", "entity-resolution", "wcc", "louvain"]
+                tags=["clustering", "entity-resolution", "wcc", "louvain", "DEPRECATED"]
             )
+            logging.warning("⚠️  Using DEPRECATED people_cluster.py - migrate to batch_people.py")
 
         def get_record_rows(self, nodes=None):
             query = """
@@ -58,6 +120,10 @@ def chi_people_similarity_factory_profiled(base_importer_cls, backend: str):
                 return session.run(query).single()["rows"]
 
         def create_people_similarity(self, nodes=None):
+            """
+            Create similarity edges using threshold=0.695.
+            This is the SAME threshold used in batch_people.py.
+            """
             query = """
             UNWIND $batch as item
             MATCH (p:PersonRecord {id: item.id})
@@ -205,6 +271,15 @@ def chi_people_similarity_factory_profiled(base_importer_cls, backend: str):
                 session.run(query)
 
         def apply_updates(self):
+            """
+            DEPRECATED: Runs BOTH WCC and Louvain sequentially.
+            
+            Note: batch_people.py runs only ONE algorithm (configurable).
+            This behavior was for comparison purposes only.
+            """
+            logging.warning("⚠️  Running DEPRECATED people_cluster.py - migrate to batch_people.py")
+            logging.warning("⚠️  This script runs BOTH WCC and Louvain. batch_people.py runs only one.")
+            
             # Step 1: Create similarity relationships
             self._track_step_start("Create similarity relationships")
             try:
@@ -332,11 +407,25 @@ def chi_people_similarity_factory_profiled(base_importer_cls, backend: str):
 
 
 if __name__ == '__main__':
+    print("=" * 70)
+    print("⚠️  DEPRECATION WARNING")
+    print("=" * 70)
+    print("people_cluster.py is DEPRECATED.")
+    print("")
+    print("Please use batch_people.py instead:")
+    print("  python -m factory_profiled.batch_people --mode initial --password PWD")
+    print("")
+    print("Key differences:")
+    print("  - This script runs BOTH WCC and Louvain (for comparison)")
+    print("  - batch_people.py runs ONE algorithm (configurable)")
+    print("  - batch_people.py supports incremental updates")
+    print("=" * 70)
+    
     from util.cli_entry import run_backend_importer
 
     run_backend_importer(
         chi_people_similarity_factory_profiled,
-        description="Run Chicago People Similarity pipeline (PROFILED) with selected backend.",
+        description="[DEPRECATED] Run Chicago People Similarity pipeline - USE batch_people.py INSTEAD",
         file_help="No file needed.",
         default_base_path="./data/",
         require_file=False

@@ -8,9 +8,18 @@ Data Model:
 - OrganizationGroup: Resolved entity (created via clustering)
 - Relationship: Organization-[:BELONGS_TO_ORG_GROUP]->OrganizationGroup
 
+Similarity Modes:
+- require_address_match=True (DEFAULT): Low threshold (0.3) + same address required
+  → Higher precision, requires address data (aligned with orgs_cluster.py)
+- require_address_match=False: Higher threshold (0.70), no address requirement
+  → Works without address data, relies on name similarity alone
+
 Usage:
-    # Initial load
+    # Initial load (default: address matching enabled)
     python batch_orgs.py --file data/contracts.csv --mode initial --password PWD
+    
+    # Without address matching (name-only similarity)
+    python batch_orgs.py --file data/contracts.csv --mode initial --password PWD --no-address-match
     
     # Incremental update
     python batch_orgs.py --file data/contracts_day5.csv --mode incremental --source CONTRACTS --password PWD
@@ -34,6 +43,10 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
         
         Supports both initial load and incremental updates with
         affected-record detection and subgraph re-clustering.
+        
+        Similarity Configuration:
+        - require_address_match=True (default): threshold=0.3, requires same address
+        - require_address_match=False: threshold=0.70, name similarity only
         """
         
         SUFFIX_PATTERNS = [
@@ -45,12 +58,19 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
             (r'\bL\.?L\.?P\.?\b', 'LLP'),
         ]
         
+        # Threshold configurations
+        THRESHOLD_WITH_ADDRESS = 0.3      # Lower threshold when address confirms match
+        THRESHOLD_WITHOUT_ADDRESS = 0.70  # Higher threshold for name-only matching
+        
         def __init__(self):
             super().__init__()
             self.backend = backend
             self.batch_size = 1000
-            self.similarity_threshold = 0.70
             self.use_louvain = True
+            
+            # NEW: Address matching configuration (default: enabled, aligned with orgs_cluster.py)
+            self.require_address_match = True
+            self._update_threshold()
             
             self._init_profiler(
                 "ChicagoBatchOrgsImporter",
@@ -69,7 +89,29 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 "clusters_created": 0,
                 "singleton_clusters": 0,
                 "affected_people_count": 0,
+                "similarity_mode": "address_match" if self.require_address_match else "name_only",
             })
+        
+        def _update_threshold(self):
+            """Update similarity threshold based on address matching mode."""
+            if self.require_address_match:
+                self.similarity_threshold = self.THRESHOLD_WITH_ADDRESS
+            else:
+                self.similarity_threshold = self.THRESHOLD_WITHOUT_ADDRESS
+        
+        def set_address_matching(self, require_address: bool):
+            """
+            Configure similarity mode.
+            
+            Args:
+                require_address: If True, use low threshold + address matching (default)
+                                If False, use high threshold + name-only matching
+            """
+            self.require_address_match = require_address
+            self._update_threshold()
+            mode = "address_match" if require_address else "name_only"
+            self.entity_metrics["similarity_mode"] = mode
+            logging.info(f"Similarity mode: {mode} (threshold={self.similarity_threshold})")
         
         # =====================================================================
         # CSV READING - UPDATED WITH batch_day SUPPORT
@@ -107,64 +149,52 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 yield row.to_dict()
         
         def _normalize_org_name(self, name: str) -> str:
-            """Normalize organization name for better matching."""
+            """Normalize organization name for matching."""
             if not name:
-                return ''
+                return ""
             
-            normalized = name.upper().strip()
+            name = name.upper().strip()
             
+            # Apply suffix standardization
             for pattern, replacement in self.SUFFIX_PATTERNS:
-                normalized = re.sub(pattern, replacement, normalized)
+                name = re.sub(pattern, replacement, name)
             
-            normalized = re.sub(r'[^\w\s\']', ' ', normalized)
-            normalized = ' '.join(normalized.split())
+            # Remove extra whitespace
+            name = re.sub(r'\s+', ' ', name)
             
-            return normalized
+            return name
         
         # =====================================================================
-        # CONSTRAINTS AND INDEXES
-        # =====================================================================
-        
-        def set_constraints(self):
-            """Set up constraints and indexes for Organization nodes."""
-            queries = [
-                "CREATE CONSTRAINT org_group_id IF NOT EXISTS FOR (node:OrganizationGroup) REQUIRE node.clusterId IS UNIQUE",
-                "CREATE CONSTRAINT organization_id IF NOT EXISTS FOR (node:Organization) REQUIRE node.id IS UNIQUE",
-                "CREATE INDEX organization_component_id IF NOT EXISTS FOR (node:Organization) ON (node.componentId)",
-                "CREATE INDEX organization_vendor_id IF NOT EXISTS FOR (node:Organization) ON (node.vendorId)",
-                "CREATE FULLTEXT INDEX organization_normalizedName IF NOT EXISTS FOR (node:Organization) ON EACH [node.normalizedName]"
-            ]
-            for query in queries:
-                with self._driver.session(database=self._database) as session:
-                    session.run(query)
-        
-        # =====================================================================
-        # INITIAL LOAD (Day 0) - UPDATED WITH batch_day SUPPORT
+        # INITIAL LOAD (Day 0)
         # =====================================================================
         
         def import_initial_load(self, filepath: str, source: str = "CONTRACTS", batch_day=None):
-            """Import initial load with full clustering."""
+            """Full import with clustering for initial load."""
             day_info = f" (Day {batch_day})" if batch_day is not None else ""
             logging.info("=" * 70)
             logging.info(f"INITIAL LOAD - Organizations ({source}){day_info}")
+            logging.info(f"Similarity mode: {'address_match' if self.require_address_match else 'name_only'} (threshold={self.similarity_threshold})")
             logging.info("=" * 70)
             
+            # Step 1: Set constraints
             self._track_step_start("org_set_constraints")
             try:
-                self.set_constraints()
+                self._set_constraints()
                 self._track_step_end(success=True)
             except Exception as e:
                 self._track_step_end(success=False, error=str(e))
                 raise
             
+            # Step 2: Import records
             self._track_step_start("org_import_records")
             try:
-                self._import_org_records(filepath, source, batch_day=batch_day)
+                self._import_records(filepath, source, batch_day=batch_day)
                 self._track_step_end(success=True)
             except Exception as e:
                 self._track_step_end(success=False, error=str(e))
                 raise
             
+            # Step 3: Create similarity
             self._track_step_start("org_create_similarity")
             try:
                 self._create_all_similarity()
@@ -173,6 +203,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 self._track_step_end(success=False, error=str(e))
                 raise
             
+            # Step 4: Run clustering
             self._track_step_start("org_run_clustering")
             try:
                 self._run_full_clustering()
@@ -181,6 +212,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 self._track_step_end(success=False, error=str(e))
                 raise
             
+            # Step 5: Create clusters
             self._track_step_start("org_create_clusters")
             try:
                 self._create_org_clusters()
@@ -191,74 +223,211 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
             
             self._finalize_profiling()
         
-        def _import_org_records(self, filepath: str, source: str, batch_day=None):
-            """Import Organization nodes from CSV with normalization."""
+        def _set_constraints(self):
+            """Set database constraints and indexes."""
+            with self._driver.session(database=self._database) as session:
+                session.run("CREATE CONSTRAINT IF NOT EXISTS FOR (n:Organization) REQUIRE n.id IS UNIQUE")
+                session.run("CREATE CONSTRAINT IF NOT EXISTS FOR (n:OrganizationGroup) REQUIRE n.clusterId IS UNIQUE")
+                session.run("CREATE INDEX IF NOT EXISTS FOR (n:Organization) ON (n.normalizedName)")
+                session.run("CREATE INDEX IF NOT EXISTS FOR (n:Organization) ON (n.dbaName)")
+                session.run("CREATE INDEX IF NOT EXISTS FOR (n:Address) ON (n.key)")
+                
+                # Create fulltext index for fuzzy matching
+                try:
+                    session.run("""
+                        CREATE FULLTEXT INDEX organization_normalizedName IF NOT EXISTS
+                        FOR (n:Organization) ON EACH [n.normalizedName]
+                    """)
+                except:
+                    pass
+        
+        def _import_records(self, filepath: str, source: str, batch_day=None):
+            """Import organization records from CSV."""
             import pandas as pd
-            df = pd.read_csv(filepath, low_memory=False)
-            columns = df.columns.tolist()
+            df_sample = pd.read_csv(filepath, nrows=1)
+            columns = df_sample.columns.tolist()
             
-            # Detect format and build appropriate query
-            if 'Vendor Name' in columns or 'VENDOR_NAME' in columns:
-                name_col = 'Vendor Name' if 'Vendor Name' in columns else 'VENDOR_NAME'
-                query = f"""
+            # Detect CSV format and build appropriate query
+            if 'Vendor Name' in columns:  # Contracts format
+                query = """
                 UNWIND $batch as item
-                MERGE (n:Organization {{id: item.RECORD_ID}})
-                SET n.orgName = item.`{name_col}`,
-                    n.normalizedName = item._normalizedName,
-                    n.address = coalesce(item.`Address 1`, item.ADDRESS),
-                    n.vendorId = coalesce(item.`Vendor ID`, item.VENDOR_ID),
-                    n.department = item.Department,
+                MERGE (n:Organization {id: coalesce(item.`Vendor ID`, item.RECORD_ID)})
+                SET n.orgName = item.`Vendor Name`,
+                    n.normalizedName = apoc.text.clean(item.`Vendor Name`),
+                    n.address1 = item.`Address 1`,
+                    n.city = item.City,
+                    n.state = item.State,
+                    n.zip = item.Zip,
                     n.source = item.DATA_SOURCE
                 """
-            elif 'LEGAL NAME' in columns or 'Legal Name' in columns:
-                legal_col = 'LEGAL NAME' if 'LEGAL NAME' in columns else 'Legal Name'
-                dba_col = 'DOING BUSINESS AS NAME' if 'DOING BUSINESS AS NAME' in columns else 'DBA Name'
-                query = f"""
+            elif 'LEGAL NAME' in columns:  # Licenses format
+                query = """
                 UNWIND $batch as item
-                MERGE (n:Organization {{id: item.RECORD_ID}})
-                SET n.orgName = coalesce(item.`{legal_col}`, item.`{dba_col}`),
-                    n.legalName = item.`{legal_col}`,
-                    n.dbaName = item.`{dba_col}`,
-                    n.normalizedName = item._normalizedName,
-                    n.address = item.ADDRESS,
-                    n.accountNumber = coalesce(item.`ACCOUNT NUMBER`, item.`Account Number`),
-                    n.licenseCode = coalesce(item.`LICENSE CODE`, item.`License Code`),
+                MERGE (n:Organization {id: coalesce(item.`ACCOUNT NUMBER`, item.RECORD_ID)})
+                SET n.legalName = item.`LEGAL NAME`,
+                    n.dbaName = item.`DOING BUSINESS AS NAME`,
+                    n.normalizedName = apoc.text.clean(coalesce(item.`LEGAL NAME`, item.`DOING BUSINESS AS NAME`)),
+                    n.address1 = item.ADDRESS,
+                    n.city = item.CITY,
+                    n.state = item.STATE,
+                    n.zip = item.`ZIP CODE`,
                     n.source = item.DATA_SOURCE
                 """
-            else:
-                # Synthetic/integrated format
+            else:  # Synthetic format - single ADDRESS field
                 query = """
                 UNWIND $batch as item
                 MERGE (n:Organization {id: item.RECORD_ID})
                 SET n.orgName = item.ORG_NAME,
-                    n.normalizedName = item._normalizedName,
+                    n.normalizedName = apoc.text.clean(item.ORG_NAME),
                     n.dbaName = item.DBA_NAME,
-                    n.address = item.ADDRESS,
+                    n.address1 = item.ADDRESS,
+                    n.addressFull = item.ADDRESS,
                     n.businessId = item.BUSINESS_ID,
-                    n.vendorId = item.VENDOR_ID,
-                    n.licenseCode = item.LICENSE_CODE,
-                    n.department = item.DEPARTMENT,
                     n.source = item.DATA_SOURCE,
                     n.trueEntityId = item.TRUE_ENTITY_ID
                 """
             
-            def rows_with_normalized():
-                for row in self.get_rows(filepath, source, batch_day=batch_day):
-                    # Add normalized name
-                    name = (row.get('Vendor Name') or row.get('VENDOR_NAME') or 
-                           row.get('LEGAL NAME') or row.get('Legal Name') or 
-                           row.get('ORG_NAME') or '')
-                    row['_normalizedName'] = self._normalize_org_name(name)
-                    yield row
-            
             size = self.get_csv_size(filepath, batch_day=batch_day)
-            self._track_csv_load(filepath, size, source.lower())
-            self.batch_store(query, rows_with_normalized(), size=size)
-            self._track_contract_records(source.lower(), size)
+            logging.info(f"Loaded {size:,} records from {source}: {filepath}")
+            self.batch_store(query, self.get_rows(filepath, source, batch_day=batch_day), size=size)
             self.entity_metrics["new_records_imported"] = size
+            logging.info(f"Created {size:,} contract records from {source.lower()}")
+            
+            # Create Address nodes and relationships if address matching is enabled
+            if self.require_address_match:
+                self._create_address_nodes()
+        
+        def _create_address_nodes(self):
+            """
+            Create Address nodes and link to Organizations (for address-based matching).
+            
+            Handles both:
+            - Production data: address1 + city + state + zip
+            - Synthetic data: single addressFull field
+            """
+            with self._driver.session(database=self._database) as session:
+                # First, handle production data with separate address components
+                result1 = session.run("""
+                    MATCH (o:Organization)
+                    WHERE o.address1 IS NOT NULL AND o.city IS NOT NULL
+                    WITH o, 
+                         apoc.text.clean(coalesce(o.address1, '') + ' ' + 
+                                        coalesce(o.city, '') + ' ' + 
+                                        coalesce(o.state, '') + ' ' + 
+                                        coalesce(o.zip, '')) as addrKey
+                    WHERE addrKey <> ''
+                    MERGE (a:Address {key: addrKey})
+                    ON CREATE SET a.address1 = o.address1,
+                                  a.city = o.city,
+                                  a.state = o.state,
+                                  a.zip = o.zip
+                    MERGE (o)-[:HAS_ADDRESS]->(a)
+                    RETURN count(DISTINCT a) as addresses, count(*) as links
+                """).single()
+                
+                prod_addresses = result1['addresses'] if result1 else 0
+                prod_links = result1['links'] if result1 else 0
+                
+                # Second, handle synthetic data with single address field
+                result2 = session.run("""
+                    MATCH (o:Organization)
+                    WHERE o.addressFull IS NOT NULL AND o.addressFull <> ''
+                      AND NOT (o)-[:HAS_ADDRESS]->()
+                    WITH o, apoc.text.clean(o.addressFull) as addrKey
+                    WHERE addrKey <> ''
+                    MERGE (a:Address {key: addrKey})
+                    ON CREATE SET a.addressFull = o.addressFull
+                    MERGE (o)-[:HAS_ADDRESS]->(a)
+                    RETURN count(DISTINCT a) as addresses, count(*) as links
+                """).single()
+                
+                synth_addresses = result2['addresses'] if result2 else 0
+                synth_links = result2['links'] if result2 else 0
+                
+                total_addresses = prod_addresses + synth_addresses
+                total_links = prod_links + synth_links
+                
+                logging.info(f"Created {total_addresses:,} Address nodes, {total_links:,} links")
         
         # =====================================================================
-        # INCREMENTAL UPDATE (Day N > 0) - UPDATED WITH batch_day SUPPORT
+        # SIMILARITY METHODS - CONFIGURABLE ADDRESS MATCHING
+        # =====================================================================
+        
+        def _create_all_similarity(self):
+            """Create similarity for all Organization nodes."""
+            if self.require_address_match:
+                self._create_all_similarity_with_address()
+            else:
+                self._create_all_similarity_name_only()
+        
+        def _create_all_similarity_with_address(self):
+            """
+            Create similarity edges using LOW threshold + address matching.
+            (Aligned with orgs_cluster.py behavior)
+            """
+            with self._driver.session(database=self._database) as session:
+                # Clean org names for matching (same as orgs_cluster.py)
+                result = session.run("""
+                    MATCH (o:Organization)
+                    WHERE o.normalizedName IS NOT NULL AND o.normalizedName <> ''
+                    WITH o,
+                        trim(apoc.text.replace(o.normalizedName, 
+                            '(?i)\\b(?:co|ltd|inc|corp|llc|llp|pvt|gmbh|s.a.|s.l.|and|not)\\b', '')) as clean_name
+                    WITH o, clean_name,
+                        apoc.text.split(apoc.text.replace(clean_name, '[^a-zA-Z0-9\\s]', ''), "\\s+") as name_words
+                    WITH o, clean_name,
+                        [x IN name_words WHERE size(trim(x)) > 2 AND trim(x) IS NOT NULL 
+                         AND NOT toLower(x) IN ['and', 'not']] as valid_name_words
+                    WHERE size(valid_name_words) > 0
+                    CALL db.index.fulltext.queryNodes(
+                        "organization_normalizedName",
+                        apoc.text.join([x IN valid_name_words | trim(x) + "~0.3"], " AND ")
+                    )
+                    YIELD node, score
+                    WHERE node <> o AND id(node) > id(o) AND NOT EXISTS ((node)-[:IS_SIMILAR_TO]-(o))
+                    WITH o, clean_name, node,
+                        trim(apoc.text.replace(node.normalizedName, 
+                            '(?i)\\b(?:co|ltd|inc|corp|llc|llp|pvt|gmbh|s.a.|s.l.|and|not)\\b', '')) as clean_node_name
+                    WITH o, clean_name, node, clean_node_name,
+                        apoc.text.sorensenDiceSimilarity(clean_name, clean_node_name) as simil
+                    WHERE simil > $threshold
+                    MATCH (o)-[:HAS_ADDRESS]->(a:Address)<-[:HAS_ADDRESS]-(node)
+                    MERGE (node)-[r:IS_SIMILAR_TO {method: "SIMILAR_NAME+SAME_ADDRESS"}]->(o)
+                    ON CREATE SET r.score = simil
+                    RETURN count(r) as created
+                """, {'threshold': self.similarity_threshold}).single()
+                
+                count = result['created'] if result else 0
+                self._track_similarity_relationships(count)
+                logging.info(f"  Created {count:,} similarity edges (address-matched)")
+        
+        def _create_all_similarity_name_only(self):
+            """
+            Create similarity edges using HIGH threshold + name-only matching.
+            (Original batch_orgs.py behavior)
+            """
+            with self._driver.session(database=self._database) as session:
+                result = session.run("""
+                    MATCH (o:Organization)
+                    WHERE o.normalizedName IS NOT NULL AND o.normalizedName <> ''
+                    WITH o, o.normalizedName as name
+                    WITH o, name, [x IN split(name, ' ') WHERE trim(x) <> '' AND size(trim(x)) > 2 | trim(x) + '~0.6'] as words
+                    WHERE size(words) > 0
+                    CALL db.index.fulltext.queryNodes('organization_normalizedName', apoc.text.join(words, ' AND '))
+                    YIELD node WHERE node <> o AND id(node) > id(o)
+                    WITH o, node, apoc.text.sorensenDiceSimilarity(name, node.normalizedName) as simil
+                    WHERE simil > $threshold
+                    MERGE (o)-[r:IS_SIMILAR_TO {method: "SIMILAR_NAME"}]-(node) 
+                    SET r.score = simil
+                    RETURN count(r) as created
+                """, {'threshold': self.similarity_threshold}).single()
+                
+                count = result['created'] if result else 0
+                self._track_similarity_relationships(count)
+                logging.info(f"  Created {count:,} similarity edges (name-only)")
+        
+        # =====================================================================
+        # INCREMENTAL UPDATE (Day N > 0)
         # =====================================================================
         
         def import_incremental(self, filepath: str, source: str = "CONTRACTS", batch_day=None):
@@ -266,8 +435,10 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
             day_info = f" (Day {batch_day})" if batch_day is not None else ""
             logging.info("=" * 70)
             logging.info(f"INCREMENTAL UPDATE - Organizations ({source}){day_info}")
+            logging.info(f"Similarity mode: {'address_match' if self.require_address_match else 'name_only'} (threshold={self.similarity_threshold})")
             logging.info("=" * 70)
             
+            # Step 1: Import new records
             self._track_step_start("org_import_new_records")
             try:
                 new_count = self._import_new_records(filepath, source, batch_day=batch_day)
@@ -282,6 +453,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 self._finalize_profiling()
                 return
             
+            # Step 2: Find affected records
             self._track_step_start("org_find_affected")
             try:
                 affected = self._find_affected_records()
@@ -291,6 +463,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 self._track_step_end(success=False, error=str(e))
                 raise
             
+            # Step 3: Disconnect affected
             self._track_step_start("org_disconnect_affected")
             try:
                 self._disconnect_affected_records()
@@ -299,6 +472,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 self._track_step_end(success=False, error=str(e))
                 raise
             
+            # Step 4: Create similarity for affected
             self._track_step_start("org_create_similarity")
             try:
                 sim_count = self._create_affected_similarity()
@@ -308,6 +482,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 self._track_step_end(success=False, error=str(e))
                 raise
             
+            # Step 5: Run clustering
             self._track_step_start("org_run_clustering")
             try:
                 self._run_affected_clustering()
@@ -316,6 +491,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 self._track_step_end(success=False, error=str(e))
                 raise
             
+            # Step 6: Create clusters
             self._track_step_start("org_create_clusters")
             try:
                 self._create_affected_clusters()
@@ -324,6 +500,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 self._track_step_end(success=False, error=str(e))
                 raise
             
+            # Step 7: Cleanup
             self._track_step_start("org_cleanup_labels")
             try:
                 self._cleanup_labels()
@@ -332,6 +509,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 self._track_step_end(success=False, error=str(e))
                 raise
             
+            # Step 8: Check cross-entity impact
             self._track_step_start("org_check_cross_entity")
             try:
                 self._check_cross_entity_impact()
@@ -344,64 +522,122 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
         
         def _import_new_records(self, filepath: str, source: str, batch_day=None) -> int:
             """Import new records with NewOrganization label."""
-            query = """
-            UNWIND $batch as item
-            MERGE (n:Organization:NewOrganization {id: item.RECORD_ID})
-            SET n.orgName = item.orgName,
-                n.normalizedName = item.normalizedName,
-                n.dbaName = item.dbaName,
-                n.legalName = item.legalName,
-                n.address = item.address,
-                n.source = item.DATA_SOURCE,
-                n.trueEntityId = item.trueEntityId,
-                n.importedAt = datetime()
-            """
-            
             import pandas as pd
-            df = pd.read_csv(filepath, low_memory=False)
-            columns = df.columns.tolist()
+            df_sample = pd.read_csv(filepath, nrows=1)
+            columns = df_sample.columns.tolist()
             
-            def rows_normalized():
-                for row in self.get_rows(filepath, source, batch_day=batch_day):
-                    name = (row.get('Vendor Name') or row.get('VENDOR_NAME') or 
-                           row.get('LEGAL NAME') or row.get('Legal Name') or 
-                           row.get('ORG_NAME') or '')
-                    dba = (row.get('DOING BUSINESS AS NAME') or row.get('DBA Name') or 
-                          row.get('DBA_NAME') or '')
-                    
-                    yield {
-                        'RECORD_ID': row.get('RECORD_ID'),
-                        'orgName': name,
-                        'normalizedName': self._normalize_org_name(name),
-                        'dbaName': dba,
-                        'legalName': row.get('LEGAL NAME') or row.get('Legal Name') or row.get('ORG_NAME'),
-                        'address': row.get('Address 1') or row.get('ADDRESS'),
-                        'trueEntityId': row.get('TRUE_ENTITY_ID'),
-                        'DATA_SOURCE': source,
-                    }
+            if 'Vendor Name' in columns:
+                query = """
+                UNWIND $batch as item
+                MERGE (n:Organization:NewOrganization {id: coalesce(item.`Vendor ID`, item.RECORD_ID)})
+                SET n.orgName = item.`Vendor Name`,
+                    n.normalizedName = apoc.text.clean(item.`Vendor Name`),
+                    n.address1 = item.`Address 1`,
+                    n.city = item.City,
+                    n.state = item.State,
+                    n.zip = item.Zip,
+                    n.source = item.DATA_SOURCE
+                """
+            elif 'LEGAL NAME' in columns:
+                query = """
+                UNWIND $batch as item
+                MERGE (n:Organization:NewOrganization {id: coalesce(item.`ACCOUNT NUMBER`, item.RECORD_ID)})
+                SET n.legalName = item.`LEGAL NAME`,
+                    n.dbaName = item.`DOING BUSINESS AS NAME`,
+                    n.normalizedName = apoc.text.clean(coalesce(item.`LEGAL NAME`, item.`DOING BUSINESS AS NAME`)),
+                    n.address1 = item.ADDRESS,
+                    n.city = item.CITY,
+                    n.state = item.STATE,
+                    n.zip = item.`ZIP CODE`,
+                    n.source = item.DATA_SOURCE
+                """
+            else:  # Synthetic format
+                query = """
+                UNWIND $batch as item
+                MERGE (n:Organization:NewOrganization {id: item.RECORD_ID})
+                SET n.orgName = item.ORG_NAME,
+                    n.normalizedName = apoc.text.clean(item.ORG_NAME),
+                    n.dbaName = item.DBA_NAME,
+                    n.address1 = item.ADDRESS,
+                    n.addressFull = item.ADDRESS,
+                    n.businessId = item.BUSINESS_ID,
+                    n.source = item.DATA_SOURCE,
+                    n.trueEntityId = item.TRUE_ENTITY_ID
+                """
             
             size = self.get_csv_size(filepath, batch_day=batch_day)
-            self._track_csv_load(filepath, size, f"{source.lower()}_incremental")
-            self.batch_store(query, rows_normalized(), size=size)
+            logging.info(f"Loaded {size:,} records from {source}_incremental: {filepath}")
+            self.batch_store(query, self.get_rows(filepath, source, batch_day=batch_day), size=size)
             logging.info(f"  Imported {size:,} new records")
+            
+            # Create Address nodes for new records if address matching is enabled
+            if self.require_address_match:
+                self._create_address_nodes_for_new()
+            
             return size
         
+        def _create_address_nodes_for_new(self):
+            """Create Address nodes for newly imported organizations."""
+            with self._driver.session(database=self._database) as session:
+                # Production data with separate fields
+                session.run("""
+                    MATCH (o:NewOrganization)
+                    WHERE o.address1 IS NOT NULL AND o.city IS NOT NULL
+                    WITH o, 
+                         apoc.text.clean(coalesce(o.address1, '') + ' ' + 
+                                        coalesce(o.city, '') + ' ' + 
+                                        coalesce(o.state, '') + ' ' + 
+                                        coalesce(o.zip, '')) as addrKey
+                    WHERE addrKey <> ''
+                    MERGE (a:Address {key: addrKey})
+                    ON CREATE SET a.address1 = o.address1,
+                                  a.city = o.city,
+                                  a.state = o.state,
+                                  a.zip = o.zip
+                    MERGE (o)-[:HAS_ADDRESS]->(a)
+                """)
+                
+                # Synthetic data with single address field
+                session.run("""
+                    MATCH (o:NewOrganization)
+                    WHERE o.addressFull IS NOT NULL AND o.addressFull <> ''
+                      AND NOT (o)-[:HAS_ADDRESS]->()
+                    WITH o, apoc.text.clean(o.addressFull) as addrKey
+                    WHERE addrKey <> ''
+                    MERGE (a:Address {key: addrKey})
+                    ON CREATE SET a.addressFull = o.addressFull
+                    MERGE (o)-[:HAS_ADDRESS]->(a)
+                """)
+        
         def _find_affected_records(self) -> int:
-            """Find existing records affected by new records (including DBA matches)."""
-            # Direct similarity
-            direct_query = """
-            MATCH (new:NewOrganization)
-            WHERE new.normalizedName IS NOT NULL AND new.normalizedName <> ''
-            WITH new, new.normalizedName as name
-            WITH new, name, [x IN split(name, ' ') WHERE trim(x) <> '' AND size(trim(x)) > 2 | trim(x) + '~0.6'] as words
-            WHERE size(words) > 0
-            CALL db.index.fulltext.queryNodes('organization_normalizedName', apoc.text.join(words, ' AND '))
-            YIELD node
-            WHERE node <> new AND NOT node:NewOrganization
-              AND apoc.text.sorensenDiceSimilarity(name, node.normalizedName) > $threshold
-            SET node:AffectedOrganization
-            RETURN count(DISTINCT node) as direct
-            """
+            """Find records affected by new imports."""
+            
+            # Direct similarity matching (different query based on address mode)
+            if self.require_address_match:
+                direct_query = """
+                MATCH (new:NewOrganization)
+                WHERE new.normalizedName IS NOT NULL
+                WITH new,
+                    trim(apoc.text.replace(new.normalizedName, 
+                        '(?i)\\b(?:co|ltd|inc|corp|llc|llp|pvt|gmbh|s.a.|s.l.|and|not)\\b', '')) as name
+                MATCH (node:Organization)
+                WHERE node <> new AND NOT node:NewOrganization
+                  AND apoc.text.sorensenDiceSimilarity(name, node.normalizedName) > $threshold
+                MATCH (new)-[:HAS_ADDRESS]->(a:Address)<-[:HAS_ADDRESS]-(node)
+                SET node:AffectedOrganization
+                RETURN count(DISTINCT node) as direct
+                """
+            else:
+                direct_query = """
+                MATCH (new:NewOrganization)
+                WHERE new.normalizedName IS NOT NULL
+                WITH new, new.normalizedName as name
+                MATCH (node:Organization)
+                WHERE node <> new AND NOT node:NewOrganization
+                  AND apoc.text.sorensenDiceSimilarity(name, node.normalizedName) > $threshold
+                SET node:AffectedOrganization
+                RETURN count(DISTINCT node) as direct
+                """
             
             # DBA matching
             dba_query = """
@@ -465,8 +701,47 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
         
         def _create_affected_similarity(self) -> int:
             """Create similarity edges for affected subgraph."""
+            if self.require_address_match:
+                return self._create_affected_similarity_with_address()
+            else:
+                return self._create_affected_similarity_name_only()
+        
+        def _create_affected_similarity_with_address(self) -> int:
+            """Create similarity for affected orgs using address matching."""
             with self._driver.session(database=self._database) as session:
-                session.run("MATCH (or:AffectedOrganization)-[r:IS_SIMILAR_TO]-() DELETE r")
+                session.run("MATCH (o:AffectedOrganization)-[r:IS_SIMILAR_TO]-() DELETE r")
+                
+                result = session.run("""
+                    MATCH (o:AffectedOrganization)
+                    WHERE o.normalizedName IS NOT NULL AND o.normalizedName <> ''
+                    WITH o,
+                        trim(apoc.text.replace(o.normalizedName, 
+                            '(?i)\\b(?:co|ltd|inc|corp|llc|llp|pvt|gmbh|s.a.|s.l.|and|not)\\b', '')) as clean_name
+                    WITH o, clean_name,
+                        [x IN split(clean_name, ' ') WHERE trim(x) <> '' AND size(trim(x)) > 2 | trim(x) + '~0.3'] as words
+                    WHERE size(words) > 0
+                    CALL db.index.fulltext.queryNodes('organization_normalizedName', apoc.text.join(words, ' AND '))
+                    YIELD node
+                    WHERE node <> o AND id(node) > id(o)
+                    WITH o, clean_name, node,
+                        trim(apoc.text.replace(node.normalizedName, 
+                            '(?i)\\b(?:co|ltd|inc|corp|llc|llp|pvt|gmbh|s.a.|s.l.|and|not)\\b', '')) as clean_node_name
+                    WITH o, node, apoc.text.sorensenDiceSimilarity(clean_name, clean_node_name) as simil
+                    WHERE simil > $threshold
+                    MATCH (o)-[:HAS_ADDRESS]->(a:Address)<-[:HAS_ADDRESS]-(node)
+                    MERGE (o)-[r:IS_SIMILAR_TO {method: "SIMILAR_NAME+SAME_ADDRESS"}]-(node) 
+                    SET r.score = simil
+                    RETURN count(r) as created
+                """, {'threshold': self.similarity_threshold}).single()
+                
+                count = result['created'] if result else 0
+                logging.info(f"  Created {count:,} similarity edges (address-matched)")
+                return count
+        
+        def _create_affected_similarity_name_only(self) -> int:
+            """Create similarity for affected orgs using name-only matching."""
+            with self._driver.session(database=self._database) as session:
+                session.run("MATCH (o:AffectedOrganization)-[r:IS_SIMILAR_TO]-() DELETE r")
                 
                 result = session.run("""
                     MATCH (o:AffectedOrganization)
@@ -479,12 +754,13 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                     WHERE node <> o AND id(node) > id(o)
                     WITH o, node, apoc.text.sorensenDiceSimilarity(name, node.normalizedName) as simil
                     WHERE simil > $threshold
-                    MERGE (o)-[r:IS_SIMILAR_TO]-(node) SET r.score = simil
+                    MERGE (o)-[r:IS_SIMILAR_TO {method: "SIMILAR_NAME"}]-(node) 
+                    SET r.score = simil
                     RETURN count(r) as created
                 """, {'threshold': self.similarity_threshold}).single()
                 
                 count = result['created'] if result else 0
-                logging.info(f"  Created {count:,} similarity edges")
+                logging.info(f"  Created {count:,} similarity edges (name-only)")
                 return count
         
         def _run_affected_clustering(self):
@@ -586,25 +862,6 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
         # FULL CLUSTERING HELPERS
         # =====================================================================
         
-        def _create_all_similarity(self):
-            """Create similarity for all Organization nodes."""
-            with self._driver.session(database=self._database) as session:
-                result = session.run("""
-                    MATCH (o:Organization)
-                    WHERE o.normalizedName IS NOT NULL AND o.normalizedName <> ''
-                    WITH o, o.normalizedName as name
-                    WITH o, name, [x IN split(name, ' ') WHERE trim(x) <> '' AND size(trim(x)) > 2 | trim(x) + '~0.6'] as words
-                    WHERE size(words) > 0
-                    CALL db.index.fulltext.queryNodes('organization_normalizedName', apoc.text.join(words, ' AND '))
-                    YIELD node WHERE node <> o AND id(node) > id(o)
-                    WITH o, node, apoc.text.sorensenDiceSimilarity(name, node.normalizedName) as simil
-                    WHERE simil > $threshold
-                    MERGE (o)-[r:IS_SIMILAR_TO]-(node) SET r.score = simil
-                    RETURN count(r) as created
-                """, {'threshold': self.similarity_threshold}).single()
-                count = result['created'] if result else 0
-                logging.info(f"  Created {count:,} similarity edges")
-        
         def _run_full_clustering(self):
             """Run clustering on entire org graph."""
             graph_name = 'orgsGraph'
@@ -690,7 +947,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 'org_similarity_relationships': self.entity_metrics.get('similarity_relationships', 0),
                 'org_clusters_created': self.entity_metrics.get('clusters_created', 0),
                 'affected_records': self.entity_metrics.get('affected_records', 0),
-                'wcc_component_count': self.entity_metrics.get('wcc_component_count', 0),
+                'similarity_mode': self.entity_metrics.get('similarity_mode', 'unknown'),
             }
     
     return ChicagoBatchOrgsImporter
@@ -705,6 +962,8 @@ if __name__ == '__main__':
     parser.add_argument('--mode', choices=['initial', 'incremental'], default='initial')
     parser.add_argument('--source', choices=['CONTRACTS', 'LICENSES', 'SYNTHETIC'], default='CONTRACTS')
     parser.add_argument('--batch-day', type=int, default=None, help="Filter by batch day (for synthetic data)")
+    parser.add_argument('--no-address-match', action='store_true', 
+                        help="Disable address matching (use higher name-only threshold)")
     args, remaining = parser.parse_known_args()
     
     def wrapped_factory(base_cls, backend):
@@ -715,6 +974,9 @@ if __name__ == '__main__':
             self._mode = args.mode
             self._source = args.source
             self._batch_day = args.batch_day
+            # Configure address matching based on CLI flag
+            if args.no_address_match:
+                self.set_address_matching(False)
         Cls.__init__ = new_init
         
         def import_data(self, filepath):
@@ -729,7 +991,7 @@ if __name__ == '__main__':
     
     run_backend_importer(
         wrapped_factory,
-        description=f"Batch Orgs Importer - Mode: {args.mode}, Source: {args.source}",
+        description=f"Batch Orgs Importer - Mode: {args.mode}, Source: {args.source}, Address Match: {not args.no_address_match}",
         file_help="Path to CSV file",
         default_base_path="./data/"
     )

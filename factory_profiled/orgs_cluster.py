@@ -1,10 +1,66 @@
 """
+DEPRECATED: Use batch_orgs.py instead.
+
+This script is kept for reference only. The batch scripts provide:
+- Incremental update support
+- Configurable clustering (WCC/Louvain)  
+- Better profiling integration
+- Cross-entity relationship handling
+- DBA name matching
+- Configurable similarity modes (address-match vs name-only)
+
+Migration:
+    # Old (this script)
+    python orgs_cluster.py --password PWD
+    
+    # New (batch script) - Default uses same address-match logic
+    python -m factory_profiled.batch_orgs --mode initial --password PWD
+    
+    # New (batch script) - Explicit address matching (same as this script)
+    python -m factory_profiled.batch_orgs --mode initial --password PWD
+    # (address matching is enabled by default with threshold=0.3)
+    
+    # New (batch script) - Name-only matching (higher threshold)
+    python -m factory_profiled.batch_orgs --mode initial --password PWD --no-address-match
+
+Similarity Configuration in batch_orgs.py:
+    - require_address_match=True (DEFAULT): threshold=0.3 + same address required
+      → Equivalent to this script's behavior
+    - require_address_match=False: threshold=0.70, name similarity only
+
+Original script functionality has been preserved in batch_orgs.py with:
+    importer.set_address_matching(True)  # This is the default
+
+===============================================================================
+ORIGINAL DOCSTRING:
+===============================================================================
 Chicago Organization Clustering (Entity Resolution) - Profiled Version
+===============================================================================
 """
+
+import warnings
+warnings.warn(
+    "orgs_cluster.py is DEPRECATED. Use batch_orgs.py instead. "
+    "The default address-matching behavior (threshold=0.3 + same address) "
+    "has been preserved in batch_orgs.py.",
+    DeprecationWarning,
+    stacklevel=2
+)
 
 
 def chi_orgs_similarity_factory_profiled(base_importer_cls, backend: str):
-    """Profiled version of chi_orgs_similarity_factory (Organization Clustering)"""
+    """
+    DEPRECATED: Use chi_batch_orgs_importer_factory_profiled from batch_orgs.py instead.
+    
+    This factory is kept for backward compatibility only.
+    """
+    warnings.warn(
+        "chi_orgs_similarity_factory_profiled is deprecated. "
+        "Use chi_batch_orgs_importer_factory_profiled from batch_orgs.py instead.",
+        DeprecationWarning,
+        stacklevel=2
+    )
+    
     import logging
     from profilers import ProfiledImporterMixin
     
@@ -17,8 +73,9 @@ def chi_orgs_similarity_factory_profiled(base_importer_cls, backend: str):
                 "ChicagoOrgsSimilarity",
                 enable_wandb=True,
                 entity_type="organization",
-                tags=["organizations", "clustering", "entity-resolution"]
+                tags=["organizations", "clustering", "entity-resolution", "DEPRECATED"]
             )
+            logging.warning("⚠️  Using DEPRECATED orgs_cluster.py - migrate to batch_orgs.py")
 
         def get_record_rows(self, nodes=None):
             query = """
@@ -57,6 +114,10 @@ def chi_orgs_similarity_factory_profiled(base_importer_cls, backend: str):
                 return session.run(query).single()["rows"]
 
         def create_org_similarity_by_address(self, nodes=None):
+            """
+            DEPRECATED similarity method using threshold=0.3 + address matching.
+            This behavior is now the DEFAULT in batch_orgs.py.
+            """
             query = """
             UNWIND $batch as item
             MATCH (o:Organization {id: item.id})
@@ -163,6 +224,8 @@ def chi_orgs_similarity_factory_profiled(base_importer_cls, backend: str):
             self.batch_store(query, self.get_cluster_rows(), size=size)
         
         def apply_updates(self):
+            logging.warning("⚠️  Running DEPRECATED orgs_cluster.py - migrate to batch_orgs.py")
+            
             # STEP 1: Create similarity relationships
             self._track_step_start("Create similarity relationships")
             try:
@@ -256,11 +319,23 @@ def chi_orgs_similarity_factory_profiled(base_importer_cls, backend: str):
 
 
 if __name__ == '__main__':
+    print("=" * 70)
+    print("⚠️  DEPRECATION WARNING")
+    print("=" * 70)
+    print("orgs_cluster.py is DEPRECATED.")
+    print("")
+    print("Please use batch_orgs.py instead:")
+    print("  python -m factory_profiled.batch_orgs --mode initial --password PWD")
+    print("")
+    print("The default address-matching behavior (threshold=0.3 + same address)")
+    print("has been preserved in batch_orgs.py.")
+    print("=" * 70)
+    
     from util.cli_entry import run_backend_importer
 
     run_backend_importer(
         chi_orgs_similarity_factory_profiled,
-        description="Run Chicago Organization Similarity pipeline (PROFILED) with selected backend.",
+        description="[DEPRECATED] Run Chicago Organization Similarity pipeline - USE batch_orgs.py INSTEAD",
         file_help="No file needed.",
         default_base_path="./data/",
         require_file=False
