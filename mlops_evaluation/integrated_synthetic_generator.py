@@ -732,7 +732,13 @@ class IntegratedSyntheticGenerator:
     # =========================================================================
     
     def _generate_organizations(self, num_orgs: int):
-        """Generate organization entities and records."""
+        """
+        Generate organization entities and records in three phases:
+        1. Create true entities with initial addresses
+        2. Apply commercial co-location (different businesses sharing addresses)
+        3. Generate records for each entity
+        """
+        # Phase 1: Create all true entities
         for i in range(num_orgs):
             entity_id = f"TRUE_ORG_{i:06d}"
             
@@ -753,8 +759,13 @@ class IntegratedSyntheticGenerator:
             )
             self.true_organizations.append(true_org)
             self.org_id_to_entity[entity_id] = true_org
-            
-            for source in sources:
+        
+        # Phase 2: Model commercial co-location
+        self._apply_commercial_colocation()
+        
+        # Phase 3: Generate records for each entity
+        for true_org in self.true_organizations:
+            for source in true_org.sources:
                 if source == 'licenses':
                     num_records = random.choice(self.license_cluster_sizes)
                 else:
@@ -765,6 +776,94 @@ class IntegratedSyntheticGenerator:
                 for j in range(num_records):
                     record = self._generate_org_record(true_org, source, j)
                     self.org_records.append(record)
+    
+    def _apply_commercial_colocation(self):
+        """
+        Model commercial co-location: multiple businesses at the same address.
+        
+        In urban environments like Chicago, businesses frequently share physical
+        addresses — office buildings, strip malls, co-working spaces, and commercial
+        plazas. This creates realistic false positive candidates for address-based
+        entity resolution.
+        
+        Additionally, commercial buildings often cluster similar businesses:
+        - Medical office buildings (multiple clinics, practices)
+        - Construction/trade yards (multiple contractors)
+        - Food courts / restaurant rows
+        - Professional service buildings (consultants, law firms)
+        
+        This "industry clustering" means co-located businesses often share key
+        name tokens, making them genuinely hard to distinguish — which is the
+        primary source of false positives in real-world org entity resolution.
+        """
+        orgs = self.true_organizations
+        num_to_colocate = int(len(orgs) * 0.40)
+        if num_to_colocate < 4:
+            return
+        
+        # Select entities to co-locate (random subset)
+        indices = random.sample(range(len(orgs)), num_to_colocate)
+        random.shuffle(indices)
+        
+        # Group into multi-tenant buildings (3-8 entities per building)
+        i = 0
+        colocation_groups = 0
+        industry_reassigned = 0
+        while i < len(indices):
+            group_size = min(random.randint(3, 8), len(indices) - i)
+            if group_size < 2:
+                break
+            
+            # All entities in the group share the first entity's address
+            shared_address = orgs[indices[i]].canonical_address
+            
+            # Industry clustering: ~60% of co-located entities share the same
+            # industry word as the anchor entity (simulates commercial clusters)
+            group_industry = orgs[indices[i]].industry
+            # Extract business word from anchor for near-identical name pairs
+            anchor_words = orgs[indices[i]].canonical_name.split()
+            group_word = anchor_words[0] if anchor_words[0] in BUSINESS_WORDS else None
+            
+            for j in range(i + 1, i + group_size):
+                orgs[indices[j]].canonical_address = shared_address
+                
+                # Same-industry cluster creates genuinely confusable names
+                if random.random() < 0.60:
+                    orgs[indices[j]].industry = group_industry
+                    # 30% chance of also sharing business word prefix
+                    # (e.g., "PREMIER CONSTRUCTION INC" vs "PREMIER CONSTRUCTION LLC")
+                    if random.random() < 0.30:
+                        orgs[indices[j]].canonical_name = self._regenerate_name_with_industry(
+                            group_industry, forced_word=group_word)
+                    else:
+                        orgs[indices[j]].canonical_name = self._regenerate_name_with_industry(
+                            group_industry)
+                    industry_reassigned += 1
+            
+            colocation_groups += 1
+            i += group_size
+        
+        logging.info(f"  Co-location: {colocation_groups} buildings, {num_to_colocate} entities sharing addresses")
+        logging.info(f"  Industry clustering: {industry_reassigned} entities reassigned to neighbor's industry")
+    
+    def _regenerate_name_with_industry(self, industry: str, forced_word: str = None) -> str:
+        """Generate a new org name using a specific industry word.
+        
+        If forced_word is provided, uses that business word instead of random,
+        creating near-identical names (e.g., 'PREMIER CONSTRUCTION INC' and 
+        'PREMIER CONSTRUCTION LLC' — different companies, same building).
+        """
+        word = forced_word if forced_word else random.choice(BUSINESS_WORDS)
+        suffixes, weights = zip(*SUFFIX_WEIGHTS)
+        suffix = random.choices(suffixes, weights=weights)[0]
+        
+        pattern = random.choice(['word_industry_suffix', 'industry_suffix', 'word_industry'])
+        if pattern == 'word_industry_suffix':
+            return f"{word} {industry} {suffix}"
+        elif pattern == 'industry_suffix':
+            return f"{industry} {suffix}"
+        else:
+            return f"{word} {industry}"
     
     def _generate_org_name(self) -> Tuple[str, str]:
         """Generate a realistic organization name."""
@@ -833,16 +932,19 @@ class IntegratedSyntheticGenerator:
         """
         Apply minor realistic variations to an address.
         
-        Most records (80%) keep the exact canonical address so that address-based
-        matching can link them. A small fraction get minor variations that simulate
-        real-world data entry differences (suite numbers, abbreviation changes).
+        In real-world data, business records from the same entity have highly
+        consistent addresses (~90% identical), with occasional differences from
+        data entry (suite numbers added) or formatting (abbreviation changes).
+        
+        The 10% variation rate means that for a 2-record entity, P(both records
+        share exact address) ≈ 81%, creating a realistic recall ceiling.
         """
         r = random.random()
-        if r < 0.80:
+        if r < 0.90:
             # Exact match — most common case
             return canonical_address
-        elif r < 0.90:
-            # Add suite/floor number
+        elif r < 0.95:
+            # Add suite/floor number (different Address node in Neo4j)
             suite = random.choice([
                 f" STE {random.randint(100, 999)}",
                 f" FL {random.randint(1, 30)}",
@@ -850,7 +952,7 @@ class IntegratedSyntheticGenerator:
             ])
             return canonical_address + suite
         else:
-            # Minor abbreviation variation (AVE→AV, ST→STREET, etc.)
+            # Minor abbreviation variation (different Address node in Neo4j)
             variations = {
                 'AVE': 'AV', 'ST': 'STREET', 'RD': 'ROAD',
                 'AV': 'AVE', 'STREET': 'ST', 'ROAD': 'RD',
