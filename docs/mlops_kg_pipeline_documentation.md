@@ -195,35 +195,64 @@ Extracts statistical patterns from the **production Knowledge Graph** to ensure 
 ======================================================================
 GRAPH DIAGNOSTICS SUMMARY
 ======================================================================
+
 PEOPLE:
   PersonRecords: 358,511
   Person entities: 204,893
   Singleton rate: 74.6%
   Cross-source ratio: 2.6%
+  Algorithm comparison:
+    WCC:     204,893 clusters, max=36,789, singleton=74.6%
+    Louvain: 61,072 clusters, max=234, singleton=0.0%
+    Fragmentation: 2,353 WCC components split by Louvain (4.5%)
+    Louvain/WCC: mean=1.2, max=5098
+    Resolution alignment (52,129 multi-record entities): WCC-pure=100.0%, Louvain-pure=95.5%
   Top first names: ['MICHAEL', 'JOHN', 'ROBERT', 'JAMES', 'DAVID']
   Top last names: ['PATEL', 'JOHNSON', 'KIM', 'WILLIAMS', 'SMITH']
+
 ORGANIZATIONS:
   Organization: 50,585
   OrganizationGroup: 50,281
+  Singleton rate: 99.4%
+  Avg cluster size: 1.006
+  Max cluster size: 8
+
 CONTRACTS:
   Contract: 87,452
   ContractRecord: 182,990
   Unique vendors: 13,902
   Contracts/vendor: mean=13.6, max=1917
+
 LICENSES:
   Total: 53,686
   Unique orgs: 36,683
   Licenses/org: mean=1.5, max=207
+
 CROSS-ENTITY:
   Person->Org coverage: 91.0%
   WORKS_FOR_ORG relationships: 59,149
   ContractRecord->Org (HAS_VENDOR): 188,712
   Org->License relationships: 53,686
+  Contract/License OrgGroup overlap: 93 groups in both
+
 GRAPH STRUCTURE:
   Node types: 14
   Relationship types: 13
   Total nodes: 1,440,686
   Total relationships: 2,113,501
+
+[!] NOTES (2):
+  - WCC CHARACTERISTIC: 20 Person clusters with >50 records (largest: 36,789).
+    Common with high-frequency names in WCC-based resolution.
+  - DATA QUALITY: 15+ first names have case variations (e.g., MICHAEL vs Michael)
+    -- consider normalizing before ER
+
+  Person WCC large clusters (>50 records):
+    Li Ji: 36,789 records
+    Ali Ali: 3,427 records
+    R Patel: 935 records
+    Kathleen: 318 records
+    Business Owner: 148 records
 ======================================================================
 ```
 
@@ -234,6 +263,8 @@ GRAPH STRUCTURE:
 - **91% Person→Org coverage** - most people linked to an organization
 - **Top names (MICHAEL, JOHN, PATEL, JOHNSON)** will drive synthetic generation
 - **Middle name null rate: 54.3%** - significant missing data
+- **Algorithm comparison**: WCC creates 204,893 clusters (largest: 36,789 records for "Li Ji") while Louvain creates 61,072 (max 234). Louvain effectively splits mega-clusters into smaller communities.
+- **Organization clustering nearly flat**: 99.4% singletons, max cluster size 8
 
 ---
 
@@ -287,8 +318,10 @@ Generate synthetic data with **known ground truth** for evaluation. This solves 
 | Test Size | Person Records | Org Records | Contract Records | Person-Dept Links |
 |-----------|----------------|-------------|------------------|-------------------|
 | Small | ~800 | ~450 | ~150 | ~250 |
-| Medium | ~7,500 | ~2,700 | ~1,000 | ~2,200 |
+| Medium | ~6,750 | ~1,550 | ~730 | ~2,030 |
 | Large | ~32,000 | ~11,500 | ~4,000 | ~10,000 |
+
+> **Note:** Record counts depend on the production statistics in `graph_diagnostics.json`. The values above were observed with seed=42 against the Chicago production database (February 2026).
 
 #### Expected Runtime
 
@@ -310,8 +343,6 @@ Generate synthetic data with **known ground truth** for evaluation. This solves 
 | `--num-contracts` | None | Number of contracts (None = skip) |
 | `--person-dept-rate` | 0.0 | Fraction of people assigned to departments (0.3 = 30%) |
 | `--seed` | 42 | Random seed for reproducibility |
-| `--dissimilar` | False | Generate dissimilar names (for algorithm testing) |
-| `--no-edges` | False | Skip expected edge computation (faster) |
 
 ### How Statistics Drive Generation
 
@@ -396,27 +427,42 @@ For each synthetic entity, we know exactly which records should be merged:
 {
   "person_resolution": {
     "primary": {"name": "name_similarity", "threshold": 0.695},
-    "blocking": {"name": "department_blocking", "assignments": 2178}
+    "blocking": {"name": "department_blocking", "assignments": 2034}
   },
   "organization_resolution": {
     "primary": {"name": "name_similarity_with_address", "threshold": 0.3},
-    "validation": {"name": "contract_validation", "vendors": 384}
+    "validation": {"name": "contract_validation", "vendors": 267}
   },
   "data_generated": {
     "departments": 20,
     "organizations": 1000,
-    "org_records": 2668,
+    "org_records": 1542,
     "contracts": 500,
-    "contract_records": 1015,
+    "contract_records": 731,
     "people": 5000,
-    "person_records": 7260,
-    "person_dept_assignments": 2178
+    "person_records": 6783,
+    "person_dept_assignments": 2034
   }
 }
 ```
 
 ### Results (Step 2 - Medium Test)
 
+**Basic mode** (persons + organizations only):
+```
+======================================================================
+GENERATION COMPLETE
+  Departments: 0
+  Organizations: 1000 entities, 1541 records
+  Contracts: 0 contracts, 0 records
+  People: 5000 entities, 6753 records
+  Person-Dept assignments: 0
+  Expected person edges: 2471
+  Expected org edges: 961
+======================================================================
+```
+
+**Extended mode** (with departments + contracts):
 ```
 ======================================================================
 GENERATING INTEGRATED SYNTHETIC DATA (EXTENDED)
@@ -428,13 +474,13 @@ Step 1: Generating 20 departments...
 Step 2: Generating 1000 organizations...
 
 Step 3: Generating 500 contracts...
-  Generated 500 contracts, 1015 records
-  Vendors with contracts: 384
+  Generated 500 contracts, 731 records
+  Vendors with contracts: 267, avg 1.9/vendor
 
 Step 4: Generating 5000 people...
 
 Step 5: Assigning departments to 30% of people...
-  Assigned 2178 people to departments
+  Assigned 2034 people to departments
 
 Step 6: Assigning batch days...
 
@@ -443,23 +489,24 @@ Step 7: Computing expected similarity edges...
 ======================================================================
 GENERATION COMPLETE
   Departments: 20
-  Organizations: 1000 entities, 2668 records
-  Contracts: 500 contracts, 1015 records
-  People: 5000 entities, 7260 records
-  Person-Dept assignments: 2178
-  Expected person edges: 3678
-  Expected org edges: 6316
+  Organizations: 1000 entities, 1542 records
+  Contracts: 500 contracts, 731 records
+  People: 5000 entities, 6783 records
+  Person-Dept assignments: 2034
+  Expected person edges: 2524
+  Expected org edges: 962
 ======================================================================
 ```
 
 **Observations:**
-- **7,260 person records** from 5,000 entities (1.45 records per entity)
-- **2,668 org records** from 1,000 entities (2.67 records per entity)
+- **6,753 person records** from 5,000 entities (1.35 records per entity) in basic mode
+- **1,541 org records** from 1,000 entities (1.54 records per entity)
 - **91.0% employer coverage** matches production statistics
-- **2,178 person-department assignments** (30% as configured)
-- **384 vendors with contracts** (38.4% of orgs have at least one contract)
-- **Expected edges** provide baseline: 3,678 person edges, 6,316 org edges
+- **2,034 person-department assignments** (30% as configured) in extended mode
+- **267 vendors with contracts** (26.7% of orgs have at least one contract)
+- **Expected edges** provide baseline: 2,471 person edges, 961 org edges
 - **Batch distribution**: Day 0 gets ~70% of records, remaining days get ~30%
+- **Extended mode adds 30 person records** (6,783 vs 6,753) and 1 org record (1,542 vs 1,541) due to department-linked records
 
 ### Extended Data Model (Production-Aligned)
 
@@ -601,8 +648,10 @@ Typical results pattern:
 
 | Algorithm | Person Clusters | Precision | Recall | F1 |
 |-----------|-----------------|-----------|--------|-----|
-| Louvain | ~3,000-4,000 | ~40-60% | ~50-70% | ~45-65% |
-| WCC | ~300-500 | ~5-15% | ~80-95% | ~10-25% |
+| Louvain | ~350-400 | ~0.4% | ~40-88% | ~0.8% |
+| WCC | ~300-400 | ~0.02-0.5% | ~45-87% | ~0.05-1.0% |
+
+> **Note:** Both algorithms exhibit severe over-merging in medium test configuration. Person precision is below 1% in both cases due to the similarity threshold (0.695) creating too many false positive edges between common names. See [Results Analysis](#7-results-analysis) for details.
 
 ### Purpose
 
@@ -698,26 +747,29 @@ Example:
 ============================================================
 IMPORT COMPLETE
 ============================================================
-  person_records_imported: 2,926
-  org_records_imported: 1,359
-  person_similarity_relationships: 4,333
-  org_similarity_relationships: 5,746
-  person_clusters_created: 1,196
-  org_clusters_created: 266
-  cross_entity_links: 7,104
+  person_records_imported: 4,687
+  org_records_imported: 1,060
+  person_similarity_relationships: 24,323
+  org_similarity_relationships: 0
+  person_clusters_created: 337
+  org_clusters_created: 1,060
+  cross_entity_links: 4,469
 ============================================================
 ```
 
 **Observations:**
-- Person records imported: **2,926**
-- Person similarity edges: **4,333**
-- Person clusters created: **1,196** (expected: 2,000 → **over-merged by 40%**)
-- Org records imported: **1,359**
-- Org similarity edges: **5,746**
-- Org clusters created: **266** (expected: 500 → **over-merged by 47%**)
-- Cross-entity links: **7,104**
+- Person records imported: **4,687** (Day 0 batch = ~70% of 6,753 total)
+- Person similarity edges: **24,323** (significantly higher than the 2,471 expected edges — many false positive similarities)
+- Person clusters created: **337** (expected: 5,000 → **over-merged by 93%**)
+- Largest person cluster: **391 records** (should be ~2-3 records)
+- Org records imported: **1,060**
+- Org similarity edges: **0** (address-based matching found no matches in synthetic data)
+- Org clusters created: **1,060** (all singletons — **under-merged by 100%**)
+- Cross-entity links: **4,469**
 
-**Key Finding:** Louvain clustering merged too aggressively, creating fewer clusters than true entities.
+**Key Findings:**
+1. **Person over-merging is severe.** The combination of common names + similarity threshold 0.695 creates a dense similarity graph (24,323 edges for 4,687 nodes). Even Louvain cannot prevent the formation of mega-clusters (largest: 391 records).
+2. **Organization matching requires name similarity.** The address-only matching mode (`address_match` with threshold 0.3) produces zero edges because synthetic organizations are generated with unique addresses. A name-based or combined similarity mode is needed for organizations.
 
 ---
 
@@ -812,30 +864,30 @@ ARI = 0.124 → Poor clustering (barely better than random)
 **Person Evaluation:**
 ```json
 {
-  "precision": 0.2629,
-  "recall": 0.9013,
-  "f1_score": 0.407,
-  "adjusted_rand_index": 0.4067,
-  "true_positives": 1461,
-  "false_positives": 4097,
-  "false_negatives": 160,
-  "num_predicted_clusters": 1196,
-  "num_ground_truth_clusters": 2000
+  "precision": 0.0039,
+  "recall": 0.424,
+  "f1_score": 0.0077,
+  "adjusted_rand_index": 0.0075,
+  "true_positives": 1083,
+  "false_positives": 278116,
+  "false_negatives": 1471,
+  "num_predicted_clusters": 337,
+  "num_ground_truth_clusters": 5000
 }
 ```
 
 **Organization Evaluation:**
 ```json
 {
-  "precision": 0.2407,
-  "recall": 0.8026,
-  "f1_score": 0.3703,
-  "adjusted_rand_index": 0.3668,
-  "true_positives": 2622,
-  "false_positives": 8273,
-  "false_negatives": 645,
-  "num_predicted_clusters": 266,
-  "num_ground_truth_clusters": 500
+  "precision": 0.0,
+  "recall": 0.0,
+  "f1_score": 0.0,
+  "adjusted_rand_index": 0.0,
+  "true_positives": 0,
+  "false_positives": 0,
+  "false_negatives": 962,
+  "num_predicted_clusters": 1060,
+  "num_ground_truth_clusters": 1000
 }
 ```
 
@@ -843,12 +895,14 @@ ARI = 0.124 → Poor clustering (barely better than random)
 
 | Entity | Precision | Recall | F1 | Diagnosis |
 |--------|-----------|--------|-----|-----------|
-| Person | 26.3% | 90.1% | 40.7% | Over-merging |
-| Organization | 24.1% | 80.3% | 37.0% | Over-merging |
+| Person | 0.39% | 42.4% | 0.77% | Severe over-merging |
+| Organization | 0.0% | 0.0% | 0.0% | Complete under-merging (no edges) |
 
-- **Person F1: 40.7%** → High recall (90%) but low precision (26%) = **over-merging**
-- **Org F1: 37.0%** → Same pattern: finding most matches but merging wrong entities together
-- **Main issue: Over-merging** - Common names (MICHAEL JOHNSON, PREMIER CLEANING) create false similarities that cause unrelated entities to be merged together
+- **Person F1: 0.77%** → 278,116 false positive pairs vs 1,083 true positives = **catastrophic over-merging**
+- **Org F1: 0.0%** → Zero similarity edges created; address-only matching mode finds no matches in synthetic data
+- **Person cluster count: 337** vs ground truth 5,000 → entities are being merged at ~15:1 ratio
+- **Root cause (Person):** Common names (MICHAEL, JOHN, PATEL, JOHNSON) create dense similarity subgraphs that Louvain cannot adequately separate
+- **Root cause (Org):** The `address_match` similarity mode requires both name similarity AND shared address; synthetic orgs have unique addresses, so no edges are created
 
 ---
 
@@ -934,7 +988,7 @@ class UpdateDecisionEngine:
 **Experiment Configuration:**
 ```json
 {
-  "experiment_name": "integrated_20260123_142123",
+  "experiment_name": "integrated_20260202_133055",
   "strategy": "incremental",
   "clustering_algorithm": "louvain",
   "num_days": 5,
@@ -944,82 +998,91 @@ class UpdateDecisionEngine:
 
 **Experiment Summary:**
 ```
-============================================================
+======================================================================
 INTEGRATED EXPERIMENT COMPLETE
-============================================================
-Duration: 25.57 seconds
+======================================================================
+Experiment: integrated_20260202_133055
+Strategy: incremental
+Duration: 54.09 seconds
+
+--- Person Entity Resolution ---
+Records: 6,753
+Clusters: 377
+Precision: 0.0040
+Recall: 0.8802
+F1: 0.0079
+
+--- Organization Entity Resolution ---
+Records: 1,541
+Clusters: 1,541
+Precision: 0.0000
+Recall: 0.0000
+F1: 0.0000
+
+--- Cross-Entity ---
+WORKS_FOR_ORG links: 34,529
+Cross-entity accuracy: 1.0000
+
+--- Decision Engine ---
 Days processed: 5
 Days skipped: 0
+  Day 0: incremental (clustering: louvain)
+  Day 1: incremental (clustering: louvain)
+  Day 2: incremental (clustering: louvain)
+  Day 3: incremental (clustering: louvain)
+  Day 4: full_rebuild (clustering: louvain)
 
-PERSON ENTITY RESOLUTION:
-  Total records processed: 2,408
-  Final clusters: 1,363
-  Precision: 11.4%
-  Recall: 60.8%
-  F1 Score: 19.3%
-
-ORGANIZATION ENTITY RESOLUTION:
-  Total records processed: 1,123
-  Final clusters: 560
-  Precision: 12.9%
-  Recall: 55.4%
-  F1 Score: 20.9%
-
-CROSS-ENTITY:
-  Total WORKS_FOR_ORG links: 33,275
-
-PERFORMANCE:
-  Total import time: 24.70 seconds
-  Max heap delta: -82.6 MB
-  Failed steps: 0
-============================================================
+--- Performance ---
+Max heap delta: 227.2 MB
+======================================================================
 ```
 
 **Decision Engine Behavior Observed:**
 
 | Day | Person Records | Org Records | Decision | Algorithm | Reason |
 |-----|---------------|-------------|----------|-----------|--------|
-| 0 | 2,340 | 1,087 | `incremental` | louvain | Day 0 - Initial load (always process) |
-| 1 | 20 | 7 | `incremental` | louvain | Engine suggested skip, overridden |
-| 2 | 13 | 10 | `incremental` | louvain | Engine suggested skip, overridden |
-| 3 | 16 | 8 | `incremental` | louvain | Engine suggested skip, overridden |
-| 4 | 19 | 11 | `full_rebuild` | louvain | Critical staleness exceeded: 96h > 72h |
+| 0 | 4,687 | 1,060 | `incremental` | louvain | Day 0 - Initial load |
+| 1 | 503 | 119 | `incremental` | louvain | Moderate change: 10.7% |
+| 2 | 531 | 135 | `incremental` | louvain | Staleness threshold: 48h > 24h |
+| 3 | 517 | 123 | `incremental` | louvain | Staleness threshold: 72h > 24h |
+| 4 | 515 | 104 | `full_rebuild` | louvain | Critical staleness exceeded: 96h > 72h |
 
 **Per-Day Quality Metrics (Person):**
 
-| Day | Records | Clusters | Precision | Recall | F1 Score |
-|-----|---------|----------|-----------|--------|----------|
-| 0 | 2,340 | 1,082 | 27.0% | 57.4% | 36.8% |
-| 1 | 2,360 | 1,210 | 22.8% | 58.1% | 32.8% |
-| 2 | 2,373 | 1,279 | 18.8% | 59.0% | 28.5% |
-| 3 | 2,389 | 1,330 | 14.6% | 60.0% | 23.5% |
-| 4 | 2,408 | 1,363 | 11.4% | 60.8% | 19.3% |
+| Day | Records | Total Records | Clusters | Precision | Recall | F1 Score |
+|-----|---------|---------------|----------|-----------|--------|----------|
+| 0 | 4,687 | 4,687 | 386 | 0.39% | 42.4% | 0.79% |
+| 1 | 503 | 5,190 | 380 | 0.40% | 44.9% | 0.78% |
+| 2 | 531 | 5,721 | 392 | 0.41% | 48.8% | 0.81% |
+| 3 | 517 | 6,238 | 389 | 0.39% | 50.1% | 0.77% |
+| 4 | 515 | 6,753 | 377 | 0.40% | 88.0% | 0.79% |
 
 **Per-Day Quality Metrics (Organization):**
 
-| Day | Records | Clusters | Precision | Recall | F1 Score |
-|-----|---------|----------|-----------|--------|----------|
-| 0 | 1,087 | 249 | 25.8% | 52.5% | 34.6% |
-| 1 | 1,094 | 366 | 24.2% | 53.2% | 33.3% |
-| 2 | 1,104 | 448 | 19.2% | 53.7% | 28.3% |
-| 3 | 1,112 | 502 | 16.7% | 54.6% | 25.6% |
-| 4 | 1,123 | 560 | 12.9% | 55.4% | 20.9% |
+| Day | Records | Total Records | Clusters | Precision | Recall | F1 Score |
+|-----|---------|---------------|----------|-----------|--------|----------|
+| 0 | 1,060 | 1,060 | 1,060 | 0.0% | 0.0% | 0.0% |
+| 1 | 119 | 1,179 | 1,179 | 0.0% | 0.0% | 0.0% |
+| 2 | 135 | 1,314 | 1,314 | 0.0% | 0.0% | 0.0% |
+| 3 | 123 | 1,437 | 1,437 | 0.0% | 0.0% | 0.0% |
+| 4 | 104 | 1,541 | 1,541 | 0.0% | 0.0% | 0.0% |
 
 **Key Observations:**
 
-1. **Quality Degradation Over Time**: Both precision and F1 scores decreased as more records were added:
-   - Person precision: 27.0% → 11.4% (-58% relative)
-   - Org precision: 25.8% → 12.9% (-50% relative)
+1. **Person Over-Merging is Extreme**: Only 377 clusters for 5,000 true entities. Average cluster contains ~18 records, but the largest contains 547 — merging hundreds of unrelated people.
 
-2. **Recall Remained Stable**: Recall increased slightly (57.4% → 60.8%), indicating the system continued finding true matches
+2. **Person Recall Jumps on Day 4**: Full rebuild triggered by staleness threshold re-clusters all records, boosting recall from ~50% to 88%. However, this also increases false positives, so precision remains flat at ~0.4%.
 
-3. **Decision Engine Correctly Identified:**
-   - Days 1-3: Trivial changes (< 100 records) → suggested skip
+3. **Organization Matching is Inoperative**: The `address_match` similarity mode requires shared addresses. Synthetic organizations have unique addresses, producing zero similarity edges across all 5 days. All 1,541 orgs remain as singletons.
+
+4. **Decision Engine Correctly Identified:**
+   - Day 0: Initial load (always process)
+   - Days 1-3: Incremental updates with staleness tracking
    - Day 4: Critical staleness (96h > 72h threshold) → forced full rebuild
 
-4. **Louvain Consistently Recommended**: With precision consistently below 15%, Louvain was always the recommended algorithm to avoid aggressive transitive merging
+5. **Louvain Consistently Recommended**: With precision consistently below 15%, Louvain was always the recommended algorithm (correct behavior per decision engine logic).
 
-5. **Cross-Entity Links Accumulated**: 33,275 WORKS_FOR_ORG relationships created across all days
+6. **Cross-Entity Links Accumulated**: 34,529 WORKS_FOR_ORG relationships created across all days, with 100% cross-entity accuracy (employer→organization links are deterministic).
 
 ---
 
@@ -1029,67 +1092,98 @@ PERFORMANCE:
 
 | Entity Type | Records | Expected Clusters | Actual Clusters | Precision | Recall | F1 |
 |-------------|---------|-------------------|-----------------|-----------|--------|-----|
-| **Person** | 2,408 | 2,000 | 1,363 | 11.4% | 60.8% | 19.3% |
-| **Organization** | 1,123 | 500 | 560 | 12.9% | 55.4% | 20.9% |
+| **Person** | 6,753 | 5,000 | 377 | 0.40% | 88.0% | 0.79% |
+| **Organization** | 1,541 | 1,000 | 1,541 | 0.0% | 0.0% | 0.0% |
 
 ### Quality Trend Analysis
 
 ```
-PRECISION OVER TIME (5-Day Experiment)
+PERSON F1 OVER TIME (5-Day Experiment)
 
-Person:      27.0% → 22.8% → 18.8% → 14.6% → 11.4%  (↓ 15.6 pp)
-Organization: 25.8% → 24.2% → 19.2% → 16.7% → 12.9%  (↓ 12.9 pp)
+F1:    0.79% → 0.78% → 0.81% → 0.77% → 0.79%
 
      │
-30%  │  ●P ●O
-     │    ↘   ↘
-20%  │        ● ● 
-     │          ↘  ↘
-10%  │             ● ●
-     │               ↘  ↘
- 0%  │─────────────────────────
+1.0% │                 ●
+     │  ●     ●              ●     ●
+0.5% │  
+     │
+0.0% │─────────────────────────────────
      Day 0   Day 1   Day 2   Day 3   Day 4
+
+Note: F1 remains essentially flat (~0.79%) because both precision
+and recall are dominated by the massive false positive count.
+Day 4 full_rebuild causes recall to spike (42% → 88%) but
+precision remains at ~0.4%, so F1 barely changes.
 ```
 
-### Diagnostic Pattern: Over-Merging
+### Diagnostic Pattern: Extreme Over-Merging (Person)
 
 ```
-HIGH RECALL + LOW PRECISION = OVER-MERGING
+HIGH RECALL + NEAR-ZERO PRECISION = EXTREME OVER-MERGING
 
 Ground Truth:          Predicted (Louvain):
 ─────────────          ─────────────────────
-[A1, A2]               [A1, A2, B1, C1]  ← Wrong!
+[A1, A2]               [A1, A2, B1, C1, D1, E1, ...]  ← Mega-cluster!
 [B1, B2]               
-[C1]                   
+[C1]                   Largest cluster: 547 records
+[D1, D2, D3]           (should be ~2-3 records)
+[E1]                   
 
-3 clusters   →         1 cluster
+5,000 clusters   →     377 clusters
 
-Recall HIGH (61%): We found the true pair A1-A2
-Precision LOW (11%): But we also merged A1-B1, A1-C1 (wrong!)
+Recall 88%: We found most true pairs (A1-A2)
+Precision 0.4%: But 278K false positive pairs for every 1K true ones
+```
+
+### Diagnostic Pattern: Complete Under-Merging (Organization)
+
+```
+ZERO PRECISION + ZERO RECALL = NO MATCHING
+
+Ground Truth:          Predicted:
+─────────────          ──────────
+[O1, O2, O3]           [O1]  [O2]  [O3]  ← All singletons
+[O4, O5]               [O4]  [O5]
+
+1,000 clusters   →     1,541 singletons
+
+No similarity edges created → No merging occurs
+Address-only matching finds zero shared addresses in synthetic data
 ```
 
 ### Root Cause Analysis
 
-**Why is precision low (~11-13%)?**
+**Why is person precision near zero (~0.4%)?**
 
-1. **Common names create false similarities**
+1. **Common names create a dense similarity graph**
    - "MICHAEL JOHNSON" matches many unrelated people
-   - "PREMIER CLEANING LLC" matches similar business names
-   - Name frequency from production data exacerbates this issue
+   - Production-derived name frequencies amplify this: the top 5 first names alone account for ~15% of all records
+   - Result: 24,323 similarity edges for 4,687 Day-0 records (5.2 edges per record)
 
-2. **Louvain transitive merging**
-   - A similar to B, B similar to C → A, B, C merged
-   - Even if A and C are not directly similar
-   - Edge weights don't fully prevent this
+2. **Louvain forms mega-clusters despite modularity optimization**
+   - Largest cluster contains 547 records (should be ~2-3)
+   - Average 17.9 records per cluster vs expected ~1.35
+   - Even Louvain's community detection cannot separate entities that share dense interconnections through common names
 
-3. **Incremental updates compound errors**
-   - Each day adds new records that create new false positive edges
-   - Existing clusters attract new records through transitivity
-   - Quality degrades from 27% → 11% precision over 5 days
+3. **Incremental updates compound the problem**
+   - Each day adds new records that connect to existing mega-clusters
+   - Day 4 full rebuild re-clusters all 6,753 records, boosting recall to 88% but not precision
+   - The similarity graph grows denser over time: 24K → 28K → 34K → 40K → 47K edges
 
-4. **Similarity threshold (0.695) too permissive**
+4. **Similarity threshold (0.695) is too permissive for high-frequency names**
    - Common name patterns easily exceed this threshold
    - Trade-off: Higher threshold → better precision, worse recall
+
+**Why is organization matching completely inoperative (0.0%)?**
+
+1. **Address-only similarity mode requires shared physical addresses**
+   - The `address_match` mode (threshold 0.3) checks both name similarity AND address co-location
+   - Synthetic organizations are generated with unique addresses
+   - Result: zero similarity edges across all 5 days → all 1,541 orgs remain singletons
+
+2. **Name-only similarity is not used for organizations**
+   - Unlike persons (which use name-based Sørensen-Dice), orgs require address matches
+   - This is appropriate for production data where organization names are highly ambiguous (e.g., "PREMIER CLEANING LLC"), but fails on synthetic data without realistic address sharing
 
 ### Decision Engine Performance
 
@@ -1097,30 +1191,41 @@ The Decision Engine demonstrated correct behavior:
 
 | Metric | Observed | Expected |
 |--------|----------|----------|
-| Days 1-3 skip suggestion | ✓ Correct | Record delta < 100 |
+| Day 0 initial load | ✓ Correct | Always process |
+| Day 1 moderate change detection | ✓ Correct | 10.7% change ratio |
+| Days 2-3 staleness tracking | ✓ Correct | 48h, 72h > 24h threshold |
 | Day 4 full_rebuild trigger | ✓ Correct | Staleness 96h > 72h |
 | Louvain recommendation | ✓ Correct | Precision < 15% |
-| Override mechanism | ✓ Working | Skips converted to incremental |
+| Cross-entity accuracy | ✓ 100% | Deterministic employer→org mapping |
 
 ### Potential improvements
 
-1. **Increase similarity threshold** (0.695 → 0.80)
-   - Expected: +20% precision, -10% recall
+1. **Increase similarity threshold** (0.695 → 0.85+)
+   - Expected: Significant precision improvement by reducing false positive edges
+   - The current threshold creates 24K+ edges for 4,687 records — far too many
 
-2. **Add blocking strategies**
-   - Cluster by employer for persons
+2. **Implement name-frequency weighting**
+   - Common names (MICHAEL, JOHN, PATEL) should require stronger evidence to merge
+   - Rare names can use lower thresholds
+   - This addresses the fundamental issue of common-name mega-clusters
 
-3. **Use weighted features**
-   - Exact match on rare names: higher weight
-   - Common names (MICHAEL, JOHNSON): lower weight
+3. **Add blocking strategies**
+   - Cluster by employer ID, department, or name prefix before computing similarity
+   - Reduces the O(n²) comparison space and prevents cross-group false merges
 
-4. **Implement incremental re-clustering**
-   - Only re-cluster affected components
-   - Avoid propagating errors across the graph
+4. **Enable name-based similarity for organizations**
+   - Address-only matching produces zero edges on synthetic data
+   - A combined name + address mode would enable org resolution testing
+   - Consider adding a `--org-similarity-mode` CLI option
 
 5. **Quality-gated updates**
    - Trigger rebuild when precision drops below threshold
-   - Currently only staleness triggers rebuild
+   - Currently only staleness triggers rebuild — the decision engine should also react to quality degradation
+
+6. **Expose extended mode in experiment runner CLI**
+   - The `experiment_runner_integrated.py` CLI is missing `--department-data`, `--contract-data`, `--contract-records-data`, and `--person-dept-assignments` arguments
+   - The `_process_day()` method always calls `import_integrated_data()` and never `import_extended_data()`
+   - These need to be connected for extended experiments to work end-to-end
 
 ---
 
@@ -1148,16 +1253,17 @@ The Decision Engine demonstrated correct behavior:
 1. **Schema-Aligned Pipeline**
    - Handles both Person and Organization entity resolution
    - Maintains cross-entity relationships (Person → Organization)
-   - 33,275 WORKS_FOR_ORG links created correctly
+   - 34,529 WORKS_FOR_ORG links created with 100% cross-entity accuracy
 
 2. **Comprehensive Metrics**
    - Precision/Recall/F1 for cluster quality
    - Explainability scores for graph completeness
-   - Temporal tracking reveals quality degradation (27% → 11%)
+   - Temporal tracking reveals Day 4 recall spike (42% → 88%) from full rebuild, while precision remains flat
 
 3. **Quantified Over-Merging Problem**
-   - Documented ~60% recall with ~12% precision pattern
-   - Root cause: common names + transitive clustering
+   - Documented ~88% recall with ~0.4% precision pattern for persons
+   - Root cause: common names + transitive clustering creating mega-clusters (up to 547 records)
+   - Organization matching inoperative with address-only mode on synthetic data
    - Provides baseline for improvement efforts
 
 ---
@@ -1165,28 +1271,34 @@ The Decision Engine demonstrated correct behavior:
 ## 9. Discussion Points
 
 1. **Why synthetic data?**
-   > "Real-world entity resolution lacks ground truth. By generating synthetic data from production statistics, we create realistic test scenarios where we KNOW the correct answers. Our 5-day experiment quantified precision degradation from 27% to 11%."
+   > "Real-world entity resolution lacks ground truth. By generating synthetic data from production statistics, we create realistic test scenarios where we KNOW the correct answers. Our 5-day experiment revealed catastrophic over-merging (person precision 0.4%) that would be invisible without ground truth comparison."
 
 2. **Why a decision engine?**
-   > "Not all updates require full reprocessing. The decision engine optimizes resource usage while maintaining quality thresholds. In our experiment, it correctly identified trivial changes (days 1-3) and critical staleness (day 4)."
+   > "Not all updates require full reprocessing. The decision engine optimizes resource usage while maintaining quality thresholds. In our experiment, it correctly identified initial loads, moderate changes (10.7%), staleness accumulation, and critical thresholds (96h > 72h)."
 
-3. **Why is precision low?**
-   > "Low precision (11-13%) indicates over-merging - a common challenge with name-based similarity. The system correctly identifies this and recommends Louvain clustering to mitigate transitive false merges, but fundamentally the similarity threshold and common name patterns drive the issue."
+3. **Why is person precision near zero?**
+   > "Near-zero precision (0.4%) indicates extreme over-merging — 278K false positive pairs vs 1K true ones. The root cause is common-name similarity: production-derived name frequencies mean that frequent first names (MICHAEL, JOHN) and last names (PATEL, JOHNSON) create dense similarity subgraphs. Even Louvain cannot prevent mega-clusters (547 records in the largest). This demonstrates why name-frequency weighting and blocking strategies are essential."
 
-4. **How does this relate to MLOps?**
-   > "This pipeline demonstrates key MLOps principles: automated evaluation (ground truth comparison), adaptive management (decision engine), and interpretable metrics (precision/recall tracking) - all applied to the domain of Knowledge Graph maintenance."
+4. **Why do organizations show 0% across all metrics?**
+   > "The organization similarity mode (`address_match`) requires both name similarity AND shared physical addresses. Synthetic organizations have unique addresses, producing zero similarity edges. This reveals a gap: a name-only or combined similarity mode is needed for organization resolution testing. In production, organizations share addresses naturally, so this mode works there."
 
-5. **What did the experiment reveal?**
-   > "The 5-day incremental experiment showed quality degradation over time - a key finding for production systems. Each batch of new records introduced false positive edges that compounded through transitive clustering."
+5. **How does this relate to MLOps?**
+   > "This pipeline demonstrates key MLOps principles: automated evaluation (ground truth comparison), adaptive management (decision engine), and interpretable metrics (precision/recall tracking) — all applied to the domain of Knowledge Graph maintenance."
+
+6. **What did the experiment reveal?**
+   > "The 5-day incremental experiment exposed two failure modes: (1) person resolution creates mega-clusters through transitive false merges, with the largest cluster containing 547 records, and (2) organization resolution is inoperative with address-only matching on synthetic data. The full rebuild on Day 4 improved recall from ~50% to 88% but could not fix precision — demonstrating that the similarity threshold itself is the bottleneck."
 
 ### Key Metrics
 | Metric | Value | Significance |
 |--------|-------|--------------|
-| Pipeline duration | 25.57 seconds | Full 5-day simulation |
-| Person F1 degradation | 36.8% → 19.3% | -47% relative over 5 days |
-| Org F1 degradation | 34.6% → 20.9% | -40% relative over 5 days |
+| Pipeline duration | 54.09 seconds | Full 5-day simulation |
+| Person precision | 0.40% | Extreme over-merging baseline |
+| Person recall | 88.0% | Finding true pairs, but drowning in false positives |
+| Person F1 | 0.79% | Net quality extremely low |
+| Org F1 | 0.0% | Address-only matching fails on synthetic data |
 | Decision accuracy | 100% | Correct decisions on all 5 days |
-| Cross-entity links | 33,275 | Production-aligned relationships |
+| Cross-entity links | 34,529 | Production-aligned relationships |
+| Cross-entity accuracy | 100% | Deterministic employer→org mapping |
 
 ### Future Work
 
@@ -1281,20 +1393,33 @@ python -m mlops_evaluation.experiment_runner_integrated \
     --clear
 
 # Step 5: Full experiment (Extended - with departments & contracts)
-python -m mlops_evaluation.experiment_runner_integrated \
-    --person-data mlops_evaluation/data/synthetic/synthetic_person_records.csv \
-    --org-data mlops_evaluation/data/synthetic/synthetic_org_records.csv \
-    --person-ground-truth mlops_evaluation/data/synthetic/person_ground_truth.json \
-    --org-ground-truth mlops_evaluation/data/synthetic/org_ground_truth.json \
-    --department-data mlops_evaluation/data/synthetic/synthetic_departments.csv \
-    --contract-data mlops_evaluation/data/synthetic/synthetic_contracts.csv \
-    --contract-records-data mlops_evaluation/data/synthetic/synthetic_contract_records.csv \
-    --person-dept-assignments mlops_evaluation/data/synthetic/person_department_assignments.csv \
-    --output-dir mlops_evaluation/results \
-    --password password \
-    --database synthetic \
-    --num-days 5 \
-    --clear
+# NOTE: The CLI does not currently support extended mode arguments.
+# The --department-data, --contract-data, --contract-records-data, and
+# --person-dept-assignments flags are NOT implemented in main().
+# Additionally, _process_day() always calls import_integrated_data()
+# (basic mode), never import_extended_data().
+# Use the programmatic approach below instead:
+#
+# from experiment_runner_integrated import IntegratedExperimentRunner, IntegratedExperimentConfig
+# config = IntegratedExperimentConfig(
+#     experiment_name="extended_experiment",
+#     person_data_path="mlops_evaluation/data/synthetic/synthetic_person_records.csv",
+#     org_data_path="mlops_evaluation/data/synthetic/synthetic_org_records.csv",
+#     person_ground_truth_path="mlops_evaluation/data/synthetic/person_ground_truth.json",
+#     org_ground_truth_path="mlops_evaluation/data/synthetic/org_ground_truth.json",
+#     department_data_path="mlops_evaluation/data/synthetic/synthetic_departments.csv",
+#     contract_data_path="mlops_evaluation/data/synthetic/synthetic_contracts.csv",
+#     contract_records_data_path="mlops_evaluation/data/synthetic/synthetic_contract_records.csv",
+#     person_dept_assignments_path="mlops_evaluation/data/synthetic/person_department_assignments.csv",
+#     output_dir="mlops_evaluation/results",
+#     clear_database=True,
+#     num_days=5,
+#     clustering_algorithm="louvain",
+#     neo4j_password="password",
+#     neo4j_database="synthetic"
+# )
+# runner = IntegratedExperimentRunner(config)
+# report = runner.run()
 ```
 
 ---
@@ -1303,7 +1428,7 @@ python -m mlops_evaluation.experiment_runner_integrated \
 
 The complete experiment results are stored in:
 ```
-mlops_evaluation/results/integrated_report_integrated_20260123_142123.json
+mlops_evaluation/results/integrated_report_integrated_20260202_133055_20260202_133149.json
 ```
 
 Key sections:
