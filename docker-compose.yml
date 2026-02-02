@@ -33,11 +33,16 @@ services:
   # =============================================================================
   turingdb:
     image: turingdbai/turingdb:nightly
+    platform: linux/amd64
     container_name: turingdb
     ports:
-      - "6666:6666"   # REST API
+      - "6666:6666"
     volumes:
-      - turingdb-data:/data
+      - turingdb-data:/root/.turing
+      - turingdb-history:/root/.turing_history
+    command: ["turingdb", "-i", "0.0.0.0", "-p", "6666", "-turing-dir", "/root/.turing"]
+    tty: true
+    stdin_open: true
     restart: unless-stopped
 
   # =============================================================================
@@ -64,4 +69,5 @@ volumes:
   memgraph-lib:
   memgraph-log:
   turingdb-data:
+  turingdb-history:
   falkordb-data:
