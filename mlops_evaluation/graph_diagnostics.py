@@ -2,11 +2,11 @@
 Enhanced Graph Diagnostics for Full Knowledge Graph
 
 Collects statistics from ALL entity types in the Chicago Knowledge Graph:
-- People (PersonRecord â†’ Person)
-- Organizations (OrgRecord â†’ Organization/OrganizationGroup)
-- Contracts (Contract â†’ Vendor)
-- Licenses (License â†’ Organization)
-- Cross-entity relationships (Person â†” Organization)
+- People (PersonRecord -> Person)
+- Organizations (Organization -> OrganizationGroup)
+- Contracts (ContractRecord -> Contract, ContractRecord -> Organization via HAS_VENDOR)
+- Licenses (LicenseRecord -> Organization via ORG_HAS_LICENSE)
+- Cross-entity relationships (Person -> Organization, Organization cross-source overlap)
 
 These statistics drive realistic synthetic data generation.
 
@@ -40,7 +40,7 @@ class EntityTypeStats:
     entity_type: str
     total_records: int
     total_entities: int
-    cluster_sizes: List[int]
+    cluster_size_stats: Dict[str, Any]  # Summarized: count, mean, median, max, percentiles, histogram
     singleton_count: int
     singleton_rate: float
     avg_cluster_size: float
@@ -96,6 +96,7 @@ class GraphDiagnosticsCollector:
         logging.info("COLLECTING GRAPH DIAGNOSTICS")
         logging.info("=" * 60)
         
+        # Step 1: Collect all primary statistics
         self.diagnostics = {
             'metadata': {
                 'collected_at': datetime.now().isoformat(),
@@ -114,10 +115,14 @@ class GraphDiagnosticsCollector:
             # Graph-wide statistics
             'graph_structure': self._collect_graph_structure(),
             
-            # Legacy format for backward compatibility with existing synthetic_data_generator.py
-            'entity_resolution': self._build_legacy_format(),
-            'data_quality': self._build_legacy_data_quality(),
+            # Data quality sanity checks
+            'sanity_checks': self._run_sanity_checks(),
         }
+        
+        # Step 2: Build legacy format AFTER self.diagnostics is populated
+        # (these methods reference self.diagnostics.get('people', {}))
+        self.diagnostics['entity_resolution'] = self._build_legacy_format()
+        self.diagnostics['data_quality'] = self._build_legacy_data_quality()
         
         logging.info("=" * 60)
         logging.info("DIAGNOSTICS COLLECTION COMPLETE")
@@ -126,11 +131,11 @@ class GraphDiagnosticsCollector:
         return self.diagnostics
     
     # =========================================================================
-    # PEOPLE STATISTICS (PersonRecord â†’ Person)
+    # PEOPLE STATISTICS (PersonRecord -> Person)
     # =========================================================================
     
     def _collect_people_stats(self) -> Dict[str, Any]:
-        """Collect statistics for PersonRecord â†’ Person entity resolution."""
+        """Collect statistics for PersonRecord -> Person entity resolution."""
         logging.info("\n--- Collecting PEOPLE statistics ---")
         
         stats = {
@@ -163,18 +168,21 @@ class GraphDiagnosticsCollector:
         """
         with self.driver.session(database=self.database) as session:
             result = session.run(query).single()
-            if result:
+            if result and result['sizes']:
                 sizes = result['sizes']
                 stats['entities']['total'] = result['entity_count']
-                stats['clustering']['sizes'] = sizes
-                stats['clustering']['singleton_count'] = sum(1 for s in sizes if s == 1)
-                stats['clustering']['singleton_rate'] = stats['clustering']['singleton_count'] / len(sizes) if sizes else 0
-                stats['clustering']['avg_size'] = sum(sizes) / len(sizes) if sizes else 0
-                stats['clustering']['max_size'] = max(sizes) if sizes else 0
-                stats['clustering']['size_distribution'] = self._compute_size_distribution(sizes)
+                stats['clustering'] = self._summarize_sizes(sizes)
         
         logging.info(f"  Person entities: {stats['entities'].get('total', 0):,}")
         logging.info(f"  Singleton rate: {stats['clustering'].get('singleton_rate', 0):.1%}")
+        
+        # WCC vs Louvain clustering comparison
+        # PersonRecords have componentId (WCC) and louvain properties
+        stats['algorithm_comparison'] = self._collect_clustering_comparison(
+            record_label='PersonRecord',
+            entity_label='Person',
+            resolution_rel='RECORD_RESOLVED_TO'
+        )
         
         # Name frequencies
         stats['names']['first_names'] = self._get_top_values('PersonRecord', 'firstName', 50)
@@ -247,7 +255,6 @@ class GraphDiagnosticsCollector:
         # If we have Organization entities with resolved groups
         if 'Organization' in stats['records'] or 'OrganizationGroup' in stats['records']:
             # Get cluster sizes from Organization -> OrganizationGroup
-            # (Organization is the record layer, OrganizationGroup is the resolved entity) â†’ Organization
             query = """
             MATCH (o:Organization)-[:BELONGS_TO_ORG_GROUP]->(og:OrganizationGroup)
             WITH og, count(o) as cluster_size
@@ -259,13 +266,16 @@ class GraphDiagnosticsCollector:
                     if result and result['sizes']:
                         sizes = result['sizes']
                         stats['entities']['total'] = result['entity_count']
-                        stats['clustering']['sizes'] = sizes
-                        stats['clustering']['singleton_rate'] = sum(1 for s in sizes if s == 1) / len(sizes)
-                        stats['clustering']['avg_size'] = sum(sizes) / len(sizes)
-                        stats['clustering']['max_size'] = max(sizes)
-                        stats['clustering']['size_distribution'] = self._compute_size_distribution(sizes)
+                        stats['clustering'] = self._summarize_sizes(sizes)
                 except Exception as e:
                     logging.warning(f"  Could not collect Organization clustering: {e}")
+            
+            # WCC vs Louvain clustering comparison (if properties exist)
+            stats['algorithm_comparison'] = self._collect_clustering_comparison(
+                record_label='Organization',
+                entity_label='OrganizationGroup',
+                resolution_rel='BELONGS_TO_ORG_GROUP'
+            )
         
         # Organization name patterns (property is 'name', not 'orgName')
         for label in ['Organization', 'OrganizationGroup']:
@@ -327,13 +337,7 @@ class GraphDiagnosticsCollector:
                 if result and result['sizes'] and len(result['sizes']) > 0:
                     sizes = result['sizes']
                     stats['vendors']['unique_count'] = result['vendor_count']
-                    stats['vendors']['contracts_per_vendor'] = {
-                        'sizes': sizes,
-                        'mean': sum(sizes) / len(sizes),
-                        'median': sorted(sizes)[len(sizes)//2],
-                        'max': max(sizes),
-                        'distribution': self._compute_size_distribution(sizes),
-                    }
+                    stats['vendors']['contracts_per_vendor'] = self._summarize_sizes(sizes)
                     logging.info(f"  Unique vendors: {stats['vendors']['unique_count']:,}")
                     logging.info(f"  ContractRecords/vendor: mean={stats['vendors']['contracts_per_vendor']['mean']:.1f}, max={stats['vendors']['contracts_per_vendor']['max']}")
             except Exception as e:
@@ -421,13 +425,7 @@ class GraphDiagnosticsCollector:
                 if result and result['sizes']:
                     sizes = result['sizes']
                     stats['organizations']['unique_count'] = result['org_count']
-                    stats['organizations']['licenses_per_org'] = {
-                        'sizes': sizes,
-                        'mean': sum(sizes) / len(sizes),
-                        'median': sorted(sizes)[len(sizes)//2],
-                        'max': max(sizes),
-                        'distribution': self._compute_size_distribution(sizes),
-                    }
+                    stats['organizations']['licenses_per_org'] = self._summarize_sizes(sizes)
                     logging.info(f"  Unique organizations with licenses: {stats['organizations']['unique_count']:,}")
                     logging.info(f"  Licenses/org: mean={stats['organizations']['licenses_per_org']['mean']:.1f}, max={stats['organizations']['licenses_per_org']['max']}")
             except Exception as e:
@@ -464,7 +462,7 @@ class GraphDiagnosticsCollector:
             'license_to_org': {},
         }
         
-        # PersonRecord â†’ Organization (via employerId)
+        # PersonRecord -> Organization (via employerId)
         query = """
         MATCH (pr:PersonRecord)
         WHERE pr.employerId IS NOT NULL
@@ -485,7 +483,7 @@ class GraphDiagnosticsCollector:
                         'total_person_records': result['total'],
                         'employer_coverage_rate': result['coverage_rate'],
                     }
-                    logging.info(f"  Personâ†’Org coverage: {stats['person_to_org']['employer_coverage_rate']:.1%}")
+                    logging.info(f"  Person->Org coverage: {stats['person_to_org']['employer_coverage_rate']:.1%}")
             except Exception as e:
                 logging.warning(f"  Could not collect person-org stats: {e}")
         
@@ -691,6 +689,274 @@ class GraphDiagnosticsCollector:
         
         return null_rates
     
+    def _collect_clustering_comparison(
+        self,
+        record_label: str,
+        entity_label: str,
+        resolution_rel: str,
+    ) -> Dict[str, Any]:
+        """
+        Compare WCC (componentId) vs Louvain clustering on the same records.
+        
+        Records may have 'componentId' (WCC cluster index) and 'louvain'
+        (Louvain community index) properties. This method:
+        1. Computes cluster size distributions for each algorithm
+        2. Measures fragmentation: how many Louvain communities per WCC component
+        3. Identifies which algorithm aligns with actual resolution
+        
+        Args:
+            record_label: Node label for records (e.g., 'PersonRecord', 'Organization')
+            entity_label: Node label for resolved entities (e.g., 'Person', 'OrganizationGroup')
+            resolution_rel: Relationship type for resolution (e.g., 'RECORD_RESOLVED_TO')
+            
+        Returns:
+            Comparison statistics dict
+        """
+        logging.info(f"  Comparing WCC vs Louvain on {record_label}...")
+        
+        comparison = {}
+        
+        # --- Check which properties exist ---
+        has_wcc = False
+        has_louvain = False
+        
+        for prop, key in [('componentId', 'wcc'), ('louvain', 'louvain')]:
+            query = f"""
+            MATCH (r:{record_label})
+            WHERE r.{prop} IS NOT NULL
+            RETURN count(r) as cnt
+            LIMIT 1
+            """
+            with self.driver.session(database=self.database) as session:
+                try:
+                    result = session.run(query).single()
+                    if result and result['cnt'] > 0:
+                        if key == 'wcc':
+                            has_wcc = True
+                        else:
+                            has_louvain = True
+                except Exception:
+                    pass
+        
+        comparison['properties_found'] = {
+            'componentId_wcc': has_wcc,
+            'louvain': has_louvain,
+        }
+        
+        if not has_wcc and not has_louvain:
+            logging.info(f"    No componentId or louvain properties found on {record_label}")
+            return comparison
+        
+        # --- WCC cluster size distribution ---
+        if has_wcc:
+            query = f"""
+            MATCH (r:{record_label})
+            WHERE r.componentId IS NOT NULL
+            WITH r.componentId as comp, count(r) as cluster_size
+            RETURN collect(cluster_size) as sizes, count(comp) as cluster_count
+            """
+            with self.driver.session(database=self.database) as session:
+                try:
+                    result = session.run(query).single()
+                    if result and result['sizes']:
+                        comparison['wcc'] = self._summarize_sizes(result['sizes'])
+                        comparison['wcc']['cluster_count'] = result['cluster_count']
+                        logging.info(
+                            f"    WCC: {result['cluster_count']:,} clusters, "
+                            f"max={comparison['wcc']['max']}, "
+                            f"singleton_rate={comparison['wcc']['singleton_rate']:.1%}"
+                        )
+                except Exception as e:
+                    logging.warning(f"    Could not collect WCC stats: {e}")
+        
+        # --- Louvain cluster size distribution ---
+        if has_louvain:
+            query = f"""
+            MATCH (r:{record_label})
+            WHERE r.louvain IS NOT NULL
+            WITH r.louvain as comm, count(r) as cluster_size
+            RETURN collect(cluster_size) as sizes, count(comm) as cluster_count
+            """
+            with self.driver.session(database=self.database) as session:
+                try:
+                    result = session.run(query).single()
+                    if result and result['sizes']:
+                        comparison['louvain'] = self._summarize_sizes(result['sizes'])
+                        comparison['louvain']['cluster_count'] = result['cluster_count']
+                        logging.info(
+                            f"    Louvain: {result['cluster_count']:,} clusters, "
+                            f"max={comparison['louvain']['max']}, "
+                            f"singleton_rate={comparison['louvain']['singleton_rate']:.1%}"
+                        )
+                except Exception as e:
+                    logging.warning(f"    Could not collect Louvain stats: {e}")
+        
+        # --- Fragmentation: Louvain communities per WCC component ---
+        if has_wcc and has_louvain:
+            query = f"""
+            MATCH (r:{record_label})
+            WHERE r.componentId IS NOT NULL AND r.louvain IS NOT NULL
+            WITH r.componentId as comp, count(DISTINCT r.louvain) as louvain_count,
+                 count(r) as comp_size
+            RETURN collect(louvain_count) as frag_sizes,
+                   count(comp) as total_components,
+                   sum(CASE WHEN louvain_count > 1 THEN 1 ELSE 0 END) as fragmented_components
+            """
+            with self.driver.session(database=self.database) as session:
+                try:
+                    result = session.run(query).single()
+                    if result and result['frag_sizes']:
+                        frag_sizes = result['frag_sizes']
+                        comparison['fragmentation'] = {
+                            'total_wcc_components': result['total_components'],
+                            'wcc_components_with_multiple_louvain': result['fragmented_components'],
+                            'fragmentation_rate': round(
+                                result['fragmented_components'] / max(result['total_components'], 1), 4
+                            ),
+                            'louvain_per_wcc': self._summarize_sizes(frag_sizes),
+                        }
+                        logging.info(
+                            f"    Fragmentation: {result['fragmented_components']:,}/{result['total_components']:,} "
+                            f"WCC components split by Louvain "
+                            f"(max {comparison['fragmentation']['louvain_per_wcc']['max']} communities in one WCC)"
+                        )
+                except Exception as e:
+                    logging.warning(f"    Could not collect fragmentation stats: {e}")
+            
+            # --- Top fragmented WCC components (the most interesting ones) ---
+            query = f"""
+            MATCH (r:{record_label})
+            WHERE r.componentId IS NOT NULL AND r.louvain IS NOT NULL
+            WITH r.componentId as comp, 
+                 count(DISTINCT r.louvain) as louvain_count,
+                 count(r) as comp_size
+            WHERE louvain_count > 1
+            RETURN comp, comp_size, louvain_count
+            ORDER BY comp_size DESC
+            LIMIT 10
+            """
+            with self.driver.session(database=self.database) as session:
+                try:
+                    result = list(session.run(query))
+                    if result:
+                        comparison['top_fragmented_components'] = [
+                            {
+                                'wcc_component': r['comp'],
+                                'wcc_size': r['comp_size'],
+                                'louvain_communities': r['louvain_count'],
+                            }
+                            for r in result
+                        ]
+                except Exception as e:
+                    logging.warning(f"    Could not collect top fragmented components: {e}")
+        
+        # --- Resolution alignment: does actual clustering match WCC or Louvain? ---
+        # Per-entity purity: for each resolved entity with >1 record, check if all
+        # its records share the same componentId (WCC-pure) or louvain (Louvain-pure).
+        # This is O(n) in records, not O(n^2) in pairs.
+        query = f"""
+        MATCH (r:{record_label})-[:{resolution_rel}]->(e:{entity_label})
+        WHERE r.componentId IS NOT NULL AND r.louvain IS NOT NULL
+        WITH e,
+             collect(DISTINCT r.componentId) as wcc_ids,
+             collect(DISTINCT r.louvain) as louvain_ids,
+             count(r) as entity_size
+        WHERE entity_size > 1
+        RETURN count(e) as multi_record_entities,
+               sum(CASE WHEN size(wcc_ids) = 1 THEN 1 ELSE 0 END) as wcc_pure,
+               sum(CASE WHEN size(louvain_ids) = 1 THEN 1 ELSE 0 END) as louvain_pure,
+               sum(CASE WHEN size(wcc_ids) = 1 AND size(louvain_ids) = 1 THEN 1 ELSE 0 END) as both_pure
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query).single()
+                if result and result['multi_record_entities'] and result['multi_record_entities'] > 0:
+                    total = result['multi_record_entities']
+                    comparison['resolution_alignment'] = {
+                        'multi_record_entities': total,
+                        'wcc_pure_rate': round(result['wcc_pure'] / total, 4),
+                        'louvain_pure_rate': round(result['louvain_pure'] / total, 4),
+                        'both_pure_rate': round(result['both_pure'] / total, 4),
+                        'wcc_pure': result['wcc_pure'],
+                        'louvain_pure': result['louvain_pure'],
+                    }
+                    logging.info(
+                        f"    Resolution alignment ({total:,} multi-record entities): "
+                        f"WCC-pure={result['wcc_pure']/total:.1%}, "
+                        f"Louvain-pure={result['louvain_pure']/total:.1%}"
+                    )
+            except Exception as e:
+                logging.warning(f"    Could not compute resolution alignment: {e}")
+        
+        return comparison
+    
+    def _summarize_sizes(self, sizes: List[int]) -> Dict[str, Any]:
+        """
+        Summarize a list of sizes into compact statistics for JSON output.
+        
+        Replaces storing raw arrays (which can be 50,000+ elements) with a
+        compact summary that retains all information needed for synthetic
+        data generation: percentiles, histogram buckets, and descriptive stats.
+        
+        Args:
+            sizes: Raw list of integer sizes (e.g., cluster sizes, counts per entity)
+            
+        Returns:
+            Compact dictionary with descriptive stats, percentiles, and distribution
+        """
+        if not sizes:
+            return {}
+        
+        sorted_sizes = sorted(sizes)
+        n = len(sorted_sizes)
+        
+        def percentile(p):
+            """Compute p-th percentile (0-100) using nearest-rank method."""
+            idx = max(0, min(n - 1, int(p / 100.0 * n)))
+            return sorted_sizes[idx]
+        
+        summary = {
+            # Descriptive statistics
+            'count': n,
+            'sum': sum(sorted_sizes),
+            'mean': round(sum(sorted_sizes) / n, 3),
+            'median': sorted_sizes[n // 2],
+            'min': sorted_sizes[0],
+            'max': sorted_sizes[-1],
+            
+            # Percentiles (critical for realistic synthetic generation)
+            'percentiles': {
+                'p10': percentile(10),
+                'p25': percentile(25),
+                'p50': percentile(50),
+                'p75': percentile(75),
+                'p90': percentile(90),
+                'p95': percentile(95),
+                'p99': percentile(99),
+            },
+            
+            # Histogram buckets (for distribution matching)
+            'histogram': self._compute_size_distribution(sizes),
+        }
+        
+        # Singleton stats (important for ER)
+        singleton_count = sum(1 for s in sorted_sizes if s == 1)
+        summary['singleton_count'] = singleton_count
+        summary['singleton_rate'] = round(singleton_count / n, 4)
+        
+        # Top-heavy tail: sizes that appear more than once, sorted desc
+        # (useful for generating realistic large clusters)
+        from collections import Counter
+        size_freq = Counter(sorted_sizes)
+        # Only include sizes > 5 to keep compact; these are the "interesting" large clusters
+        large_sizes = {str(s): f for s, f in size_freq.items() if s > 5}
+        if large_sizes:
+            summary['large_cluster_sizes'] = dict(
+                sorted(large_sizes.items(), key=lambda x: int(x[0]), reverse=True)[:20]
+            )
+        
+        return summary
+    
     def _compute_size_distribution(self, sizes: List[int]) -> Dict[str, Any]:
         """Compute size distribution buckets."""
         if not sizes:
@@ -707,10 +973,126 @@ class GraphDiagnosticsCollector:
         
         total = len(sizes)
         distribution['percentages'] = {
-            k: v / total for k, v in distribution.items() if k != 'percentages'
+            k: round(v / total, 4) for k, v in distribution.items() if k != 'percentages'
         }
         
         return distribution
+    
+    # =========================================================================
+    # SANITY CHECKS
+    # =========================================================================
+    
+    def _run_sanity_checks(self) -> Dict[str, Any]:
+        """
+        Run sanity checks to flag data quality issues and ER characteristics.
+        
+        These checks help identify properties of the graph that are important
+        for understanding ER behavior and for synthetic data generation.
+        
+        Note: Person resolution uses WCC (Weakly Connected Components), so
+        large clusters are an expected characteristic of the algorithm when
+        similarity edges form long transitive chains.
+        """
+        logging.info("\n--- Running SANITY CHECKS ---")
+        
+        checks = {
+            'warnings': [],
+            'person_wcc_large_clusters': {},
+            'name_case_variations': {},
+            'multi_vendor_contracts': {},
+        }
+        
+        # --- Check 1: Person WCC large clusters ---
+        # WCC produces large clusters when similarity edges form transitive chains.
+        # This is expected behavior, but useful to quantify for synthetic generation.
+        query = """
+        MATCH (pr:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person)
+        WITH p, count(pr) as cluster_size
+        WHERE cluster_size > 50
+        RETURN p.name as name, cluster_size
+        ORDER BY cluster_size DESC
+        LIMIT 20
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = list(session.run(query))
+                if result:
+                    total_records = sum(r['cluster_size'] for r in result)
+                    checks['person_wcc_large_clusters'] = {
+                        'count': len(result),
+                        'total_records_absorbed': total_records,
+                        'top_clusters': [
+                            {'name': r['name'], 'size': r['cluster_size']}
+                            for r in result
+                        ],
+                    }
+                    checks['warnings'].append(
+                        f"WCC CHARACTERISTIC: {len(result)} Person clusters with >50 records "
+                        f"(largest: {result[0]['cluster_size']:,}). "
+                        f"Common with high-frequency names in WCC-based resolution."
+                    )
+                    logging.info(f"  Person large WCC clusters (>50): {len(result)} found")
+            except Exception as e:
+                logging.warning(f"  Could not check person large clusters: {e}")
+        
+        # --- Check 2: First name case variations ---
+        query = """
+        MATCH (pr:PersonRecord)
+        WHERE pr.firstName IS NOT NULL
+        WITH toUpper(pr.firstName) as normalized, 
+             collect(DISTINCT pr.firstName) as variants
+        WHERE size(variants) > 1
+        RETURN normalized, variants
+        ORDER BY size(variants) DESC
+        LIMIT 15
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = list(session.run(query))
+                if result:
+                    checks['name_case_variations'] = {
+                        'count': len(result),
+                        'examples': [
+                            {'normalized': r['normalized'], 'variants': r['variants'][:5]}
+                            for r in result[:10]
+                        ],
+                    }
+                    if len(result) > 5:
+                        checks['warnings'].append(
+                            f"DATA QUALITY: {len(result)}+ first names have case variations "
+                            f"(e.g., MICHAEL vs Michael) -- consider normalizing before ER"
+                        )
+                    logging.info(f"  First name case variations: {len(result)}")
+            except Exception as e:
+                logging.warning(f"  Could not check name case variations: {e}")
+        
+        # --- Check 3: ContractRecords with multiple vendors ---
+        query = """
+        MATCH (cr:ContractRecord)-[:HAS_VENDOR]->(o:Organization)
+        WITH cr, count(o) as vendor_count
+        WHERE vendor_count > 1
+        RETURN count(cr) as multi_vendor_count, max(vendor_count) as max_vendors
+        """
+        with self.driver.session(database=self.database) as session:
+            try:
+                result = session.run(query).single()
+                if result and result['multi_vendor_count'] and result['multi_vendor_count'] > 0:
+                    checks['multi_vendor_contracts'] = {
+                        'count': result['multi_vendor_count'],
+                        'max_vendors_per_contract': result['max_vendors'],
+                    }
+                    logging.info(f"  ContractRecords with >1 vendor: {result['multi_vendor_count']:,}")
+                else:
+                    logging.info(f"  ContractRecords with >1 vendor: 0 (OK)")
+            except Exception as e:
+                logging.warning(f"  Could not check multi-vendor contracts: {e}")
+        
+        # --- Summary ---
+        logging.info(f"  Total warnings: {len(checks['warnings'])}")
+        for w in checks['warnings']:
+            logging.warning(f"  [!] {w}")
+        
+        return checks
     
     # =========================================================================
     # LEGACY FORMAT (backward compatibility with synthetic_data_generator.py)
@@ -719,9 +1101,18 @@ class GraphDiagnosticsCollector:
     def _build_legacy_format(self) -> Dict[str, Any]:
         """Build legacy entity_resolution format for backward compatibility."""
         people = self.diagnostics.get('people', {})
+        clustering = people.get('clustering', {})
         
         return {
-            'cluster_sizes': people.get('clustering', {}).get('sizes', []),
+            'cluster_size_stats': {
+                'count': clustering.get('count', 0),
+                'mean': clustering.get('mean', 0),
+                'median': clustering.get('median', 0),
+                'max': clustering.get('max', 0),
+                'singleton_rate': clustering.get('singleton_rate', 0),
+                'percentiles': clustering.get('percentiles', {}),
+                'histogram': clustering.get('histogram', {}),
+            },
             'common_names': {
                 'first_names': people.get('names', {}).get('first_names', []),
                 'last_names': people.get('names', {}).get('last_names', []),
@@ -772,6 +1163,27 @@ class GraphDiagnosticsCollector:
         print(f"  Singleton rate: {people.get('clustering', {}).get('singleton_rate', 0):.1%}")
         print(f"  Cross-source ratio: {people.get('cross_source', {}).get('cross_source_ratio', 0):.1%}")
         
+        algo = people.get('algorithm_comparison', {})
+        if algo.get('wcc') or algo.get('louvain'):
+            print(f"  Algorithm comparison:")
+            if algo.get('wcc'):
+                wcc = algo['wcc']
+                print(f"    WCC:     {wcc.get('cluster_count', '?'):,} clusters, max={wcc.get('max', '?'):,}, singleton={wcc.get('singleton_rate', 0):.1%}")
+            if algo.get('louvain'):
+                louv = algo['louvain']
+                print(f"    Louvain: {louv.get('cluster_count', '?'):,} clusters, max={louv.get('max', '?'):,}, singleton={louv.get('singleton_rate', 0):.1%}")
+            frag = algo.get('fragmentation', {})
+            if frag:
+                print(f"    Fragmentation: {frag.get('wcc_components_with_multiple_louvain', 0):,} WCC components split by Louvain ({frag.get('fragmentation_rate', 0):.1%})")
+                lp = frag.get('louvain_per_wcc', {})
+                if lp:
+                    print(f"    Louvain/WCC: mean={lp.get('mean', 0):.1f}, max={lp.get('max', 0)}")
+            align = algo.get('resolution_alignment', {})
+            if align:
+                print(f"    Resolution alignment ({align.get('multi_record_entities', 0):,} multi-record entities): "
+                      f"WCC-pure={align.get('wcc_pure_rate', 0):.1%}, "
+                      f"Louvain-pure={align.get('louvain_pure_rate', 0):.1%}")
+        
         names = people.get('names', {})
         if names.get('first_names'):
             print(f"  Top first names: {[n for n,_ in names['first_names'][:5]]}")
@@ -783,6 +1195,11 @@ class GraphDiagnosticsCollector:
         print(f"\nORGANIZATIONS:")
         for label, count in orgs.get('records', {}).items():
             print(f"  {label}: {count:,}")
+        org_clustering = orgs.get('clustering', {})
+        if org_clustering:
+            print(f"  Singleton rate: {org_clustering.get('singleton_rate', 0):.1%}")
+            print(f"  Avg cluster size: {org_clustering.get('mean', 0):.3f}")
+            print(f"  Max cluster size: {org_clustering.get('max', 0)}")
         if orgs.get('dba_variation_rate'):
             print(f"  DBA variation rate: {orgs['dba_variation_rate']:.1%}")
         
@@ -834,6 +1251,20 @@ class GraphDiagnosticsCollector:
         total_rels = sum(structure.get('relationship_counts', {}).values())
         print(f"  Total nodes: {total_nodes:,}")
         print(f"  Total relationships: {total_rels:,}")
+        
+        # Sanity checks
+        checks = self.diagnostics.get('sanity_checks', {})
+        warnings = checks.get('warnings', [])
+        if warnings:
+            print(f"\n[!] NOTES ({len(warnings)}):")
+            for w in warnings:
+                print(f"  - {w}")
+        
+        wcc = checks.get('person_wcc_large_clusters', {})
+        if wcc.get('top_clusters'):
+            print(f"\n  Person WCC large clusters (>50 records):")
+            for c in wcc['top_clusters'][:5]:
+                print(f"    {c['name']}: {c['size']:,} records")
         
         print("=" * 70)
 
