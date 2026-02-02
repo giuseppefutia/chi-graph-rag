@@ -391,28 +391,148 @@ class DepartmentNameVariationGenerator:
 # REFERENCE DATA
 # =============================================================================
 
-# Person names
+# Person names — Production-weighted pools
+# Top names appear with higher frequency (matching Chicago KG demographics),
+# long tail provides realistic uniqueness for a 5K entity sample.
+# ~200 first names × ~200 last names = 40K combinations >> 5K entities
 DEFAULT_FIRST_NAMES = [
-    'JOHN', 'JOHN', 'MICHAEL', 'MICHAEL', 'DAVID', 'DAVID', 'JAMES', 'JAMES',
-    'ROBERT', 'ROBERT', 'WILLIAM', 'WILLIAM', 'RICHARD', 'RICHARD',
-    'JOSEPH', 'THOMAS', 'CHARLES', 'CHRISTOPHER', 'DANIEL', 'GEORGE',
-    'MARY', 'PATRICIA', 'JENNIFER', 'LINDA', 'ELIZABETH', 'BARBARA',
-    'SUSAN', 'JESSICA', 'SARAH', 'KAREN', 'NANCY', 'LISA', 'MARGARET',
+    # Tier 1: High frequency (Chicago top names, ~3% each)
+    'MICHAEL', 'JOHN', 'DAVID', 'JAMES', 'ROBERT',
+    # Tier 2: Common (~2% each)
+    'WILLIAM', 'RICHARD', 'JOSEPH', 'THOMAS', 'CHARLES',
+    'CHRISTOPHER', 'DANIEL', 'MATTHEW', 'ANTHONY', 'MARK',
+    'DONALD', 'STEVEN', 'PAUL', 'ANDREW', 'JOSHUA',
+    'KENNETH', 'KEVIN', 'BRIAN', 'GEORGE', 'TIMOTHY',
+    'RONALD', 'EDWARD', 'JASON', 'JEFFREY', 'RYAN',
+    # Tier 3: Moderate female (~1.5% each)
+    'MARY', 'PATRICIA', 'JENNIFER', 'LINDA', 'ELIZABETH',
+    'BARBARA', 'SUSAN', 'JESSICA', 'SARAH', 'KAREN',
+    'NANCY', 'LISA', 'MARGARET', 'BETTY', 'SANDRA',
+    'ASHLEY', 'DOROTHY', 'KIMBERLY', 'EMILY', 'DONNA',
+    'MICHELLE', 'CAROL', 'AMANDA', 'MELISSA', 'DEBORAH',
+    'STEPHANIE', 'REBECCA', 'SHARON', 'LAURA', 'CYNTHIA',
+    # Tier 4: Less common (~0.5% each)
+    'RAYMOND', 'DENNIS', 'JERRY', 'LARRY', 'CARL',
+    'SCOTT', 'FRANK', 'JOSE', 'GREGORY', 'ROGER',
+    'HENRY', 'PETER', 'RALPH', 'SAMUEL', 'EUGENE',
+    'WAYNE', 'ROY', 'LOUIS', 'RUSSELL', 'VINCENT',
+    'PHILIP', 'BOBBY', 'HARRY', 'ALBERT', 'JOHNNY',
+    'BRUCE', 'BILLY', 'GERALD', 'KEITH', 'TERRY',
+    'ARTHUR', 'LAWRENCE', 'JESSE', 'DYLAN', 'BRYAN',
+    'JOE', 'JORDAN', 'BILLY', 'ALBERT', 'WILLIE',
+    'GABRIEL', 'LOGAN', 'ALAN', 'JUAN', 'WAYNE',
+    'ELIJAH', 'RANDY', 'HOWARD', 'VINCENT', 'LIAM',
+    'VICTOR', 'MARTIN', 'ERNEST', 'PHILLIP', 'TODD',
+    'CRAIG', 'ALAN', 'SHAWN', 'CLARENCE', 'SEAN',
+    'DALE', 'CURTIS', 'ANTONIO', 'PEDRO', 'MIGUEL',
+    'ALEJANDRO', 'CARLOS', 'RICARDO', 'RAFAEL', 'FERNANDO',
+    'OSCAR', 'MARIO', 'LUIS', 'EDUARDO', 'ROBERTO',
+    'JAIME', 'FRANCISCO', 'JORGE', 'ARTURO', 'MARCO',
+    'TERESA', 'ANN', 'JANET', 'CATHERINE', 'FRANCES',
+    'DIANE', 'RUTH', 'CHERYL', 'MARTHA', 'JOYCE',
+    'VIRGINIA', 'VICTORIA', 'KELLY', 'CHRISTINA', 'JOAN',
+    'EVELYN', 'JUDITH', 'MEGAN', 'ANDREA', 'HEATHER',
+    'TERESA', 'DENISE', 'TAMMY', 'IRENE', 'JANE',
+    'LORI', 'RACHEL', 'MARILYN', 'ANDREA', 'KATHRYN',
+    'JANICE', 'JEAN', 'ABIGAIL', 'ALICE', 'JULIA',
+    'JUDY', 'SOPHIA', 'GRACE', 'DENISE', 'AMBER',
+    'MARIA', 'ROSA', 'CARMEN', 'ELENA', 'GUADALUPE',
+    'LETICIA', 'ANA', 'SILVIA', 'LUCIA', 'PATRICIA',
+    'YOLANDA', 'GLORIA', 'ALICIA', 'GABRIELA', 'ADRIANA',
+    'DIANA', 'CLAUDIA', 'VERONICA', 'NORMA', 'RAQUEL',
+    'PRIYA', 'ANITA', 'DEEPA', 'NEHA', 'SUNITA',
+    'RAVI', 'AMIT', 'SANJAY', 'RAHUL', 'VIKRAM',
+    'SUNIL', 'ANIL', 'RAJESH', 'MANOJ', 'AJAY',
+    'JIN', 'WEI', 'MING', 'HYUN', 'SANG',
+    'YOUNG', 'SUNG', 'DONG', 'SEUNG', 'CHANG',
 ]
+# Weights: tier 1 = 3.0, tier 2 = 2.0, tier 3 = 1.5, tier 4 = 0.5, tier 5+ = 0.3
+DEFAULT_FIRST_NAME_WEIGHTS = (
+    [3.0] * 5 +     # Tier 1: MICHAEL..ROBERT
+    [2.0] * 25 +    # Tier 2: WILLIAM..RYAN
+    [1.5] * 30 +    # Tier 3: MARY..CYNTHIA
+    [0.5] * 95 +    # Tier 4+: long tail
+    [0.3] * (len(DEFAULT_FIRST_NAMES) - 155)  # Remaining
+)
+# Normalize if list sizes don't match (safety)
+if len(DEFAULT_FIRST_NAME_WEIGHTS) < len(DEFAULT_FIRST_NAMES):
+    DEFAULT_FIRST_NAME_WEIGHTS.extend([0.3] * (len(DEFAULT_FIRST_NAMES) - len(DEFAULT_FIRST_NAME_WEIGHTS)))
+DEFAULT_FIRST_NAME_WEIGHTS = DEFAULT_FIRST_NAME_WEIGHTS[:len(DEFAULT_FIRST_NAMES)]
 
 DEFAULT_MIDDLE_NAMES = [
-    'A', 'B', 'C', 'D', 'E', 'J', 'K', 'L', 'M', 'N', 'P', 'R', 'S', 'T', 'W',
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'J', 'K', 'L', 'M',
+    'N', 'O', 'P', 'R', 'S', 'T', 'V', 'W',
     'JAMES', 'MICHAEL', 'WILLIAM', 'ROBERT', 'DAVID', 'JOSEPH', 'JOHN',
-    'MARIE', 'ANN', 'LYNN', 'LEE', 'GRACE', 'ROSE', 'MAE',
+    'THOMAS', 'DANIEL', 'PAUL', 'MARK', 'EDWARD', 'CHARLES', 'ANDREW',
+    'MARIE', 'ANN', 'LYNN', 'LEE', 'GRACE', 'ROSE', 'MAE', 'JEAN',
+    'ELIZABETH', 'LOUISE', 'RAE', 'JANE', 'NICOLE', 'RENEE', 'KAY',
+    'KUMAR', 'SINGH', 'ALI', 'MOHAMMED', 'AHMED',
 ]
 
 DEFAULT_LAST_NAMES = [
-    'PATEL', 'PATEL', 'PATEL', 'KIM', 'KIM', 'JOHNSON', 'JOHNSON',
-    'SMITH', 'SMITH', 'WILLIAMS', 'WILLIAMS', 'LEE', 'LEE',
-    'GARCIA', 'GARCIA', 'HERNANDEZ', 'RODRIGUEZ', 'MARTINEZ',
-    'BROWN', 'JONES', 'GONZALEZ', 'PEREZ', 'LOPEZ', 'DAVIS',
-    'NGUYEN', 'JACKSON', 'SANCHEZ', 'MILLER', 'KHAN', 'HARRIS',
+    # Tier 1: Chicago high frequency (~2-3% each)
+    'PATEL', 'KIM', 'JOHNSON', 'SMITH', 'WILLIAMS',
+    # Tier 2: Common (~1.5% each)
+    'LEE', 'GARCIA', 'JONES', 'BROWN', 'DAVIS',
+    'MARTINEZ', 'HERNANDEZ', 'RODRIGUEZ', 'LOPEZ', 'GONZALEZ',
+    'WILSON', 'ANDERSON', 'THOMAS', 'TAYLOR', 'MOORE',
+    'JACKSON', 'MARTIN', 'WHITE', 'HARRIS', 'THOMPSON',
+    'CLARK', 'LEWIS', 'ROBINSON', 'WALKER', 'YOUNG',
+    'ALLEN', 'KING', 'WRIGHT', 'SCOTT', 'HILL',
+    # Tier 3: Moderate (~0.8% each)
+    'GREEN', 'ADAMS', 'BAKER', 'HALL', 'NELSON',
+    'CARTER', 'MITCHELL', 'PEREZ', 'ROBERTS', 'TURNER',
+    'PHILLIPS', 'CAMPBELL', 'PARKER', 'EVANS', 'EDWARDS',
+    'COLLINS', 'STEWART', 'SANCHEZ', 'MORRIS', 'ROGERS',
+    'REED', 'COOK', 'MORGAN', 'BELL', 'MURPHY',
+    'BAILEY', 'RIVERA', 'COOPER', 'RICHARDSON', 'COX',
+    'HOWARD', 'WARD', 'TORRES', 'PETERSON', 'GRAY',
+    'RAMIREZ', 'JAMES', 'WATSON', 'BROOKS', 'KELLY',
+    'SANDERS', 'PRICE', 'BENNETT', 'WOOD', 'BARNES',
+    'ROSS', 'HENDERSON', 'COLEMAN', 'JENKINS', 'PERRY',
+    'POWELL', 'LONG', 'PATTERSON', 'HUGHES', 'FLORES',
+    'WASHINGTON', 'BUTLER', 'SIMMONS', 'FOSTER', 'BRYANT',
+    # Tier 4: Less common (~0.3% each)
+    'ALEXANDER', 'RUSSELL', 'GRIFFIN', 'DIAZ', 'HAYES',
+    'MYERS', 'FORD', 'HAMILTON', 'GRAHAM', 'SULLIVAN',
+    'WALLACE', 'WOODS', 'COLE', 'WEST', 'JORDAN',
+    'OWENS', 'REYNOLDS', 'FISHER', 'ELLIS', 'HARRISON',
+    'GIBSON', 'MCDONALD', 'CRUZ', 'MARSHALL', 'GOMEZ',
+    'MURRAY', 'FREEMAN', 'WELLS', 'WEBB', 'SIMPSON',
+    'STEVENS', 'TUCKER', 'PORTER', 'HUNTER', 'HICKS',
+    'CRAWFORD', 'HENRY', 'BOYD', 'MASON', 'MORALES',
+    'KENNEDY', 'WARREN', 'DIXON', 'RAMOS', 'REYES',
+    'BURNS', 'GORDON', 'SHAW', 'HOLMES', 'RICE',
+    'ROBERTSON', 'HUNT', 'BLACK', 'DANIELS', 'PALMER',
+    'MILLS', 'NICHOLS', 'GRANT', 'KNIGHT', 'FERGUSON',
+    'ROSE', 'STONE', 'HAWKINS', 'DUNN', 'PERKINS',
+    'HUDSON', 'SPENCER', 'GARDNER', 'STEPHENS', 'PAYNE',
+    'PIERCE', 'BERRY', 'MATTHEWS', 'ARNOLD', 'WAGNER',
+    'WILLIS', 'RAY', 'WATKINS', 'OLSON', 'CARROLL',
+    'DUNCAN', 'SNYDER', 'HART', 'CUNNINGHAM', 'BRADLEY',
+    # Tier 5: South Asian / East Asian / Hispanic surnames (Chicago demographics)
+    'SHAH', 'SINGH', 'KUMAR', 'GUPTA', 'DESAI',
+    'MEHTA', 'JAIN', 'SHARMA', 'AGARWAL', 'MODI',
+    'BHATIA', 'REDDY', 'NAIR', 'RAO', 'IYER',
+    'PARK', 'CHOI', 'JUNG', 'KANG', 'CHO',
+    'YOON', 'JANG', 'LIM', 'HAN', 'SHIN',
+    'CHEN', 'WANG', 'LI', 'ZHANG', 'LIU',
+    'YANG', 'HUANG', 'WU', 'ZHOU', 'XU',
+    'NGUYEN', 'TRAN', 'KHAN', 'AHMED', 'HUSSAIN',
+    'MILLER', 'WEBER', 'MULLER', 'SCHMIDT', 'SCHNEIDER',
+    'OCONNOR', 'MURPHY', 'BYRNE', 'OBRIEN', 'RYAN',
 ]
+# Weights: tier 1 = 3.0, tier 2 = 1.5, tier 3 = 0.8, tier 4 = 0.3, tier 5 = 0.3
+DEFAULT_LAST_NAME_WEIGHTS = (
+    [3.0] * 5 +     # Tier 1: PATEL..WILLIAMS
+    [1.5] * 25 +    # Tier 2: LEE..HILL
+    [0.8] * 60 +    # Tier 3: GREEN..BRYANT
+    [0.3] * 85 +    # Tier 4: ALEXANDER..BRADLEY
+    [0.3] * (len(DEFAULT_LAST_NAMES) - 175)  # Tier 5: ethnic surnames
+)
+if len(DEFAULT_LAST_NAME_WEIGHTS) < len(DEFAULT_LAST_NAMES):
+    DEFAULT_LAST_NAME_WEIGHTS.extend([0.3] * (len(DEFAULT_LAST_NAMES) - len(DEFAULT_LAST_NAME_WEIGHTS)))
+DEFAULT_LAST_NAME_WEIGHTS = DEFAULT_LAST_NAME_WEIGHTS[:len(DEFAULT_LAST_NAMES)]
 
 DEFAULT_TITLES = [
     'PRESIDENT', 'PRESIDENT', 'PRESIDENT', 'PRESIDENT',
@@ -1065,8 +1185,25 @@ class IntegratedSyntheticGenerator:
     # =========================================================================
     
     def _generate_people(self, num_people: int):
-        """Generate person entities and records."""
+        """Generate person entities and records.
+        
+        Employer-aware name assignment:
+        Same-name entities (e.g., two "MICHAEL JOHNSON"s) are assigned to
+        DIFFERENT organizations, modeling the real-world constraint that
+        duplicate names within the same org would be the same person.
+        This enables employer ID to serve as a disambiguation signal in
+        entity resolution — the same dual-signal pattern used for 
+        organizations (name + address).
+        """
         org_ids = [org.entity_id for org in self.true_organizations]
+        
+        # Track which orgs already have a person with each (first, last) combo
+        # Key: (canonical_first, canonical_last) -> set of org_ids
+        name_to_orgs: dict[tuple, set] = {}
+        
+        # Stats
+        name_collisions = 0
+        employer_disambiguated = 0
         
         for i in range(num_people):
             entity_id = f"TRUE_PERSON_{i:06d}"
@@ -1076,13 +1213,35 @@ class IntegratedSyntheticGenerator:
             else:
                 sources = [random.choice(['OWNERS', 'EMPLOYEES'])]
             
-            canonical_first = random.choice(DEFAULT_FIRST_NAMES)
+            canonical_first = random.choices(DEFAULT_FIRST_NAMES, weights=DEFAULT_FIRST_NAME_WEIGHTS, k=1)[0]
             canonical_middle = random.choice(DEFAULT_MIDDLE_NAMES) if random.random() > 0.3 else None
-            canonical_last = random.choice(DEFAULT_LAST_NAMES)
+            canonical_last = random.choices(DEFAULT_LAST_NAMES, weights=DEFAULT_LAST_NAME_WEIGHTS, k=1)[0]
             
+            name_key = (canonical_first, canonical_last)
+            
+            # Assign employer, avoiding orgs that already have this name
             employer_id = None
             if random.random() < self.employer_coverage_rate and org_ids:
-                employer_id = random.choice(org_ids)
+                used_orgs = name_to_orgs.get(name_key, set())
+                
+                if used_orgs:
+                    name_collisions += 1
+                    # Pick an org NOT already used by this name
+                    available_orgs = [oid for oid in org_ids if oid not in used_orgs]
+                    if available_orgs:
+                        employer_id = random.choice(available_orgs)
+                        employer_disambiguated += 1
+                    else:
+                        # All orgs exhausted for this name (very rare) — pick randomly
+                        employer_id = random.choice(org_ids)
+                else:
+                    employer_id = random.choice(org_ids)
+                
+                # Register this name at this org
+                if employer_id:
+                    if name_key not in name_to_orgs:
+                        name_to_orgs[name_key] = set()
+                    name_to_orgs[name_key].add(employer_id)
             
             true_person = TruePerson(
                 entity_id=entity_id,
@@ -1101,6 +1260,13 @@ class IntegratedSyntheticGenerator:
                 source = sources[j % len(sources)]
                 record = self._generate_person_record(true_person, source, j)
                 self.person_records.append(record)
+        
+        # Log collision stats
+        unique_names = len(name_to_orgs)
+        colliding_names = sum(1 for orgs in name_to_orgs.values() if len(orgs) > 1)
+        logging.info(f"  Name collision stats: {unique_names} unique (first,last) combos")
+        logging.info(f"  Names with multiple entities: {colliding_names}")
+        logging.info(f"  Name collisions resolved via employer: {employer_disambiguated}/{name_collisions}")
     
     def _generate_person_record(self, true_person: TruePerson, source: str, index: int) -> SyntheticPersonRecord:
         """Generate a single person record."""

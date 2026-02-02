@@ -7,11 +7,11 @@ Orchestrates batch_people.py and batch_orgs.py, plus imports:
 - Person-Department relationships
 
 Production Data Model Alignment:
-    ContractRecord ─[:INCLUDED_IN_CONTRACT]→ Contract
-    ContractRecord ─[:HAS_VENDOR]→ Organization
-    Department ─[:ASSIGNS_CONTRACT]→ Contract
-    PersonRecord ─[:WORKS_FOR_DEPARTMENT]→ Department
-    Person ─[:WORKS_FOR_ORG]→ Organization
+    ContractRecord â”€[:INCLUDED_IN_CONTRACT]â†’ Contract
+    ContractRecord â”€[:HAS_VENDOR]â†’ Organization
+    Department â”€[:ASSIGNS_CONTRACT]â†’ Contract
+    PersonRecord â”€[:WORKS_FOR_DEPARTMENT]â†’ Department
+    Person â”€[:WORKS_FOR_ORG]â†’ Organization
 
 Usage:
     from mlops_evaluation.synthetic_importer import create_standalone_importer
@@ -68,11 +68,13 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
         Handles cross-entity relationships including departments and contracts.
         """
         
-        def __init__(self, database: str = "synthetic", use_louvain: bool = True):
+        def __init__(self, database: str = "synthetic", use_louvain: bool = True,
+                     person_similarity_threshold: float = 0.695):
             super().__init__()
             self.backend = backend
             self._database = database
             self.use_louvain = use_louvain
+            self.person_similarity_threshold = person_similarity_threshold
             
             # Will be initialized after connect()
             self._people_importer = None
@@ -127,6 +129,7 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             self._people_importer._driver = self._driver
             self._people_importer._database = self._database
             self._people_importer.use_louvain = self.use_louvain
+            self._people_importer.similarity_threshold = self.person_similarity_threshold
             
             self._orgs_importer = BatchOrgsImporter()
             self._orgs_importer._driver = self._driver

@@ -44,6 +44,7 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             self.backend = backend
             self.batch_size = 1000
             self.similarity_threshold = 0.695
+            self.same_employer_threshold = 0.60  # Lower threshold when employer confirms match
             self.use_louvain = True
             
             self._init_profiler(
@@ -375,7 +376,13 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             return size
         
         def _find_affected_records(self) -> int:
-            """Find existing records affected by new records."""
+            """Find existing records affected by new records.
+            
+            Uses employer-aware matching:
+            - Same employer: lower name similarity threshold (employer confirms)
+            - Null employer: higher name similarity threshold (name-only)
+            - Different employer: not affected (employer disambiguates)
+            """
             direct_query = """
             MATCH (new:NewRecord)
             WHERE new.fullName IS NOT NULL AND new.fullName <> ''
@@ -385,7 +392,17 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             CALL db.index.fulltext.queryNodes('person_record_fullName', apoc.text.join(words, ' AND '))
             YIELD node
             WHERE node <> new AND NOT node:NewRecord
-              AND apoc.text.sorensenDiceSimilarity(name, node.fullName) > $threshold
+            WITH new, node, apoc.text.sorensenDiceSimilarity(name, node.fullName) as simil,
+                 new.employerId as emp1, node.employerId as emp2
+            WITH new, node, simil,
+                 CASE
+                   WHEN emp1 IS NOT NULL AND emp2 IS NOT NULL AND emp1 = emp2
+                     THEN $same_employer_threshold
+                   WHEN emp1 IS NULL OR emp2 IS NULL
+                     THEN $threshold
+                   ELSE 999.0
+                 END as effective_threshold
+            WHERE simil > effective_threshold
             SET node:AffectedPersonRecord
             RETURN count(DISTINCT node) as direct
             """
@@ -403,7 +420,10 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             """
             
             with self._driver.session(database=self._database) as session:
-                r1 = session.run(direct_query, {'threshold': self.similarity_threshold}).single()
+                r1 = session.run(direct_query, {
+                    'threshold': self.similarity_threshold,
+                    'same_employer_threshold': self.same_employer_threshold
+                }).single()
                 direct = r1['direct'] if r1 else 0
                 
                 r2 = session.run(cluster_query).single()
@@ -440,7 +460,13 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                 logging.info(f"  Disconnected: {self.entity_metrics['disconnected_relationships']:,}")
         
         def _create_affected_similarity(self) -> int:
-            """Create similarity edges for affected subgraph."""
+            """Create similarity edges for affected subgraph.
+            
+            Employer-aware dual-signal matching:
+            - Same employer + name similarity > 0.60: create edge (employer confirms)
+            - Null employer + name similarity > threshold: create edge (name-only)
+            - Different employer: no edge (employer disambiguates)
+            """
             with self._driver.session(database=self._database) as session:
                 session.run("MATCH (pr:AffectedPersonRecord)-[r:IS_SIMILAR_TO]-() DELETE r")
                 
@@ -453,11 +479,23 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                     CALL db.index.fulltext.queryNodes('person_record_fullName', apoc.text.join(words, ' AND '))
                     YIELD node
                     WHERE node <> p AND id(node) > id(p)
-                    WITH p, node, apoc.text.sorensenDiceSimilarity(name, node.fullName) as simil
-                    WHERE simil > $threshold
+                    WITH p, node, apoc.text.sorensenDiceSimilarity(name, node.fullName) as simil,
+                         p.employerId as emp1, node.employerId as emp2
+                    WITH p, node, simil,
+                         CASE
+                           WHEN emp1 IS NOT NULL AND emp2 IS NOT NULL AND emp1 = emp2
+                             THEN $same_employer_threshold
+                           WHEN emp1 IS NULL OR emp2 IS NULL
+                             THEN $threshold
+                           ELSE 999.0
+                         END as effective_threshold
+                    WHERE simil > effective_threshold
                     MERGE (p)-[r:IS_SIMILAR_TO]-(node) SET r.score = simil
                     RETURN count(r) as created
-                """, {'threshold': self.similarity_threshold}).single()
+                """, {
+                    'threshold': self.similarity_threshold,
+                    'same_employer_threshold': self.same_employer_threshold
+                }).single()
                 
                 count = result['created'] if result else 0
                 logging.info(f"  Created {count:,} similarity edges")
@@ -543,7 +581,13 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
         # =====================================================================
         
         def _create_all_similarity(self):
-            """Create similarity for all PersonRecords."""
+            """Create similarity for all PersonRecords.
+            
+            Employer-aware dual-signal matching:
+            - Same employer + name similarity > 0.60: create edge
+            - Null employer + name similarity > threshold: create edge
+            - Different employer: no edge
+            """
             with self._driver.session(database=self._database) as session:
                 result = session.run("""
                     MATCH (p:PersonRecord)
@@ -553,14 +597,26 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                     WHERE size(words) > 0
                     CALL db.index.fulltext.queryNodes('person_record_fullName', apoc.text.join(words, ' AND '))
                     YIELD node WHERE node <> p AND id(node) > id(p)
-                    WITH p, node, apoc.text.sorensenDiceSimilarity(name, node.fullName) as simil
-                    WHERE simil > $threshold
+                    WITH p, node, apoc.text.sorensenDiceSimilarity(name, node.fullName) as simil,
+                         p.employerId as emp1, node.employerId as emp2
+                    WITH p, node, simil,
+                         CASE
+                           WHEN emp1 IS NOT NULL AND emp2 IS NOT NULL AND emp1 = emp2
+                             THEN $same_employer_threshold
+                           WHEN emp1 IS NULL OR emp2 IS NULL
+                             THEN $threshold
+                           ELSE 999.0
+                         END as effective_threshold
+                    WHERE simil > effective_threshold
                     MERGE (p)-[r:IS_SIMILAR_TO]-(node) SET r.score = simil
                     RETURN count(r) as created
-                """, {'threshold': self.similarity_threshold}).single()
+                """, {
+                    'threshold': self.similarity_threshold,
+                    'same_employer_threshold': self.same_employer_threshold
+                }).single()
                 count = result['created'] if result else 0
                 self._track_similarity_relationships(count)
-                logging.info(f"  Created {count:,} similarity edges")
+                logging.info(f"  Created {count:,} similarity edges (employer-aware)")
         
         def _run_full_clustering(self):
             """Run clustering on entire graph."""
