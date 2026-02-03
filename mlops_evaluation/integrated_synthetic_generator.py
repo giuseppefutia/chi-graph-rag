@@ -896,6 +896,17 @@ class IntegratedSyntheticGenerator:
                 for j in range(num_records):
                     record = self._generate_org_record(true_org, source, j)
                     self.org_records.append(record)
+        
+        # Build mapping: true_org_entity_id → [org_record_ids]
+        # Used by person generation to assign org record IDs as employer references
+        # instead of true entity IDs, enabling cascading resolution to demonstrate value.
+        self.org_entity_to_records: Dict[str, List[str]] = defaultdict(list)
+        for rec in self.org_records:
+            self.org_entity_to_records[rec.true_entity_id].append(rec.record_id)
+        
+        multi_record_orgs = sum(1 for recs in self.org_entity_to_records.values() if len(recs) > 1)
+        logging.info(f"  Org entity→record mapping: {len(self.org_entity_to_records)} entities, "
+                     f"{multi_record_orgs} with multiple records")
     
     def _apply_commercial_colocation(self):
         """
@@ -1267,9 +1278,35 @@ class IntegratedSyntheticGenerator:
         logging.info(f"  Name collision stats: {unique_names} unique (first,last) combos")
         logging.info(f"  Names with multiple entities: {colliding_names}")
         logging.info(f"  Name collisions resolved via employer: {employer_disambiguated}/{name_collisions}")
+        
+        # Log employer variant stats
+        # Count how many true persons with multiple records got different org record IDs
+        employer_variant_persons = 0
+        employer_variant_eligible = 0
+        for person in self.true_people:
+            person_records = [r for r in self.person_records if r.true_entity_id == person.entity_id]
+            employer_ids = set(r.employer_id for r in person_records if r.employer_id)
+            if len(person_records) > 1 and person.employer_id:
+                employer_variant_eligible += 1
+                if len(employer_ids) > 1:
+                    employer_variant_persons += 1
+        logging.info(f"  Employer variants: {employer_variant_persons}/{employer_variant_eligible} "
+                     f"multi-record persons got different org record IDs as employer")
     
     def _generate_person_record(self, true_person: TruePerson, source: str, index: int) -> SyntheticPersonRecord:
-        """Generate a single person record."""
+        """Generate a single person record.
+        
+        Employer ID assignment:
+        Instead of using the true org entity ID, we pick a random org record ID
+        from the employer's true org. For multi-record persons, each record picks
+        independently — so different records of the same person may reference 
+        different org record IDs (e.g., "ACME CONSTRUCTION" vs "ACME CONST LLC").
+        
+        This creates realistic employer-variant scenarios that cascading resolution
+        (org→person) is designed to handle: after org resolution groups those records
+        into the same OrganizationGroup, cascading resolution discovers they share
+        the same employer, enabling a lower similarity threshold.
+        """
         self._person_counter += 1
         record_id = f"PERSON_REC_{self._person_counter:07d}"
         
@@ -1287,6 +1324,17 @@ class IntegratedSyntheticGenerator:
         
         title = random.choice(DEFAULT_TITLES) if random.random() > self.null_title else None
         
+        # Map true org entity ID → random org record ID
+        employer_record_id = None
+        if true_person.employer_id and hasattr(self, 'org_entity_to_records'):
+            org_records = self.org_entity_to_records.get(true_person.employer_id, [])
+            if org_records:
+                employer_record_id = random.choice(org_records)
+        
+        # Fallback to true entity ID if no record mapping available
+        if employer_record_id is None:
+            employer_record_id = true_person.employer_id
+        
         return SyntheticPersonRecord(
             record_id=record_id,
             true_entity_id=true_person.entity_id,
@@ -1295,7 +1343,7 @@ class IntegratedSyntheticGenerator:
             last_name=last,
             full_name=full_name,
             source=source,
-            employer_id=true_person.employer_id,
+            employer_id=employer_record_id,
             title=title,
             batch_day=0,
         )

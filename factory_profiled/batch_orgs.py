@@ -10,9 +10,9 @@ Data Model:
 
 Similarity Modes:
 - require_address_match=True (DEFAULT): Low threshold (0.3) + same address required
-  → Higher precision, requires address data (aligned with orgs_cluster.py)
+  â†’ Higher precision, requires address data (aligned with orgs_cluster.py)
 - require_address_match=False: Higher threshold (0.70), no address requirement
-  → Works without address data, relies on name similarity alone
+  â†’ Works without address data, relies on name similarity alone
 
 Usage:
     # Initial load (default: address matching enabled)
@@ -230,6 +230,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 session.run("CREATE CONSTRAINT IF NOT EXISTS FOR (n:OrganizationGroup) REQUIRE n.clusterId IS UNIQUE")
                 session.run("CREATE INDEX IF NOT EXISTS FOR (n:Organization) ON (n.normalizedName)")
                 session.run("CREATE INDEX IF NOT EXISTS FOR (n:Organization) ON (n.dbaName)")
+                session.run("CREATE INDEX IF NOT EXISTS FOR (n:Organization) ON (n.trueEntityId)")
                 session.run("CREATE INDEX IF NOT EXISTS FOR (n:Address) ON (n.key)")
                 
                 # Create fulltext index for fuzzy matching
@@ -425,6 +426,49 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 count = result['created'] if result else 0
                 self._track_similarity_relationships(count)
                 logging.info(f"  Created {count:,} similarity edges (name-only)")
+        
+        # =====================================================================
+        # CONTRACT CO-OCCURRENCE SIGNAL
+        # =====================================================================
+        
+        def create_contract_cooccurrence_similarity(self):
+            """Create additional similarity edges from shared contract relationships.
+            
+            Two Organizations that appear as vendors on the same Contract are
+            likely the same entity (or closely related). This is a pure graph 
+            topology signal that catches cases where name+address matching fails.
+            
+            Path: (o1)<-[:HAS_VENDOR]-(cr1)-[:INCLUDED_IN_CONTRACT]->(c)
+                  <-[:INCLUDED_IN_CONTRACT]-(cr2)-[:HAS_VENDOR]->(o2)
+            
+            Requires name similarity > 0.3 (very low threshold since the contract
+            relationship provides strong structural confirmation).
+            """
+            contract_threshold = 0.3  # Low threshold — contract confirms identity
+            
+            with self._driver.session(database=self._database) as session:
+                result = session.run("""
+                    MATCH (o1:Organization)<-[:HAS_VENDOR]-(cr1:ContractRecord)
+                          -[:INCLUDED_IN_CONTRACT]->(c:Contract)
+                          <-[:INCLUDED_IN_CONTRACT]-(cr2:ContractRecord)
+                          -[:HAS_VENDOR]->(o2:Organization)
+                    WHERE id(o1) < id(o2)
+                      AND NOT (o1)-[:IS_SIMILAR_TO]-(o2)
+                    WITH DISTINCT o1, o2
+                    WITH o1, o2,
+                         apoc.text.sorensenDiceSimilarity(
+                             COALESCE(o1.normalizedName, o1.name),
+                             COALESCE(o2.normalizedName, o2.name)
+                         ) as simil
+                    WHERE simil > $threshold
+                    MERGE (o1)-[r:IS_SIMILAR_TO {method: "CONTRACT_COOCCURRENCE+SIMILAR_NAME"}]->(o2)
+                    ON CREATE SET r.score = simil
+                    RETURN count(r) as created
+                """, {'threshold': contract_threshold}).single()
+                
+                count = result['created'] if result else 0
+                logging.info(f"  Contract co-occurrence: created {count:,} additional similarity edges")
+                return count
         
         # =====================================================================
         # INCREMENTAL UPDATE (Day N > 0)
@@ -856,7 +900,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 self.entity_metrics["affected_people_count"] = affected
                 
                 if affected > 0:
-                    logging.warning(f"  ⚠️  {affected:,} PersonRecords may need WORKS_FOR updates")
+                    logging.warning(f"  âš ï¸  {affected:,} PersonRecords may need WORKS_FOR updates")
         
         # =====================================================================
         # FULL CLUSTERING HELPERS
@@ -930,6 +974,37 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
         # =====================================================================
         # PUBLIC API
         # =====================================================================
+        
+        def recluster(self):
+            """Re-run clustering after additional similarity edges (e.g., contract co-occurrence).
+            
+            Drops existing OrganizationGroup nodes and BELONGS_TO_ORG_GROUP relationships,
+            then re-runs clustering and recreates groups using the full edge set.
+            """
+            logging.info("  Re-clustering organizations with augmented similarity edges...")
+            
+            with self._driver.session(database=self._database) as session:
+                # Drop existing org groups
+                session.run("""
+                    MATCH (o:Organization)-[r:BELONGS_TO_ORG_GROUP]->(og:OrganizationGroup)
+                    DELETE r
+                """)
+                session.run("""
+                    MATCH (og:OrganizationGroup) WHERE NOT (og)<-[:BELONGS_TO_ORG_GROUP]-()
+                    DELETE og
+                """)
+                # Clear componentIds
+                session.run("MATCH (o:Organization) REMOVE o.componentId")
+            
+            logging.info("    Cleared existing clusters")
+            
+            # Re-run clustering on full edge set
+            self._run_full_clustering()
+            
+            # Recreate org groups
+            self._create_org_clusters()
+            
+            logging.info("  Re-clustering complete")
         
         def import_data(self, filepath: str, mode: str = "initial", source: str = "CONTRACTS", batch_day=None):
             """Main entry point matching other importers."""

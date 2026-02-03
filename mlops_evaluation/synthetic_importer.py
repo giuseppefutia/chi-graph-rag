@@ -69,12 +69,16 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
         """
         
         def __init__(self, database: str = "synthetic", use_louvain: bool = True,
-                     person_similarity_threshold: float = 0.695):
+                     person_similarity_threshold: float = 0.695,
+                     enable_cascading_resolution: bool = True,
+                     enable_contract_signal: bool = True):
             super().__init__()
             self.backend = backend
             self._database = database
             self.use_louvain = use_louvain
             self.person_similarity_threshold = person_similarity_threshold
+            self.enable_cascading_resolution = enable_cascading_resolution
+            self.enable_contract_signal = enable_contract_signal
             
             # Will be initialized after connect()
             self._people_importer = None
@@ -130,6 +134,7 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             self._people_importer._database = self._database
             self._people_importer.use_louvain = self.use_louvain
             self._people_importer.similarity_threshold = self.person_similarity_threshold
+            self._people_importer.enable_cascading_resolution = self.enable_cascading_resolution
             
             self._orgs_importer = BatchOrgsImporter()
             self._orgs_importer._driver = self._driver
@@ -413,15 +418,15 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             Create relationships between Person and Organization entities.
             
             Links PersonRecords with employerId to their Organization.
-            Uses trueEntityId matching since synthetic data has ground truth.
+            Matches on both org record ID and trueEntityId for compatibility
+            with both old (true entity ID) and new (org record ID) employer references.
             """
             
-            # Method 1: Direct link via employerId = org trueEntityId
             link_query = """
             MATCH (pr:PersonRecord)
             WHERE pr.employerId IS NOT NULL
             MATCH (o:Organization)
-            WHERE o.trueEntityId = pr.employerId
+            WHERE o.id = pr.employerId OR o.trueEntityId = pr.employerId
             MATCH (pr)-[:RECORD_RESOLVED_TO]->(p:Person)
             
             MERGE (p)-[r:WORKS_FOR_ORG]->(o)
@@ -492,6 +497,8 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             
             # === IMPORT PERSONS ===
             logging.info(f"\n--- Importing Persons (Day {day_str}) ---")
+            # Note: Cascading resolution (resolve_employer_groups) runs automatically
+            # inside batch_people.py between record import and similarity computation.
             self._safe_track_step_start("import_person_records")
             try:
                 self._people_importer.import_data(
@@ -677,8 +684,36 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                     self._safe_track_step_end(success=False, error=str(e))
                     logging.warning(f"Contract-vendor link creation failed: {e}")
             
+            # === 4b. CONTRACT CO-OCCURRENCE SIGNAL ===
+            if contract_records_file and org_file and self.enable_contract_signal:
+                logging.info("\n--- Contract Co-occurrence Similarity ---")
+                self._safe_track_step_start("contract_cooccurrence_similarity")
+                try:
+                    co_edges = self._orgs_importer.create_contract_cooccurrence_similarity()
+                    self.import_stats['org_similarity_relationships'] += co_edges
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    logging.warning(f"Contract co-occurrence failed (non-fatal): {e}")
+                
+                # Re-cluster orgs with augmented edge set
+                logging.info("\n--- Re-clustering Orgs with Contract Signal ---")
+                self._safe_track_step_start("org_recluster")
+                try:
+                    self._orgs_importer.recluster()
+                    org_stats = self._orgs_importer.get_import_stats()
+                    self.import_stats['org_clusters_created'] = org_stats.get('org_clusters_created', 0)
+                    self._safe_track_step_end(success=True)
+                except Exception as e:
+                    self._safe_track_step_end(success=False, error=str(e))
+                    logging.warning(f"Org re-clustering failed (non-fatal): {e}")
+            elif contract_records_file and org_file:
+                logging.info("  Contract co-occurrence: DISABLED")
+            
             # === 5. IMPORT PERSONS ===
             logging.info(f"\n--- Importing Persons (Day {day_str}) ---")
+            # Note: Cascading resolution (resolve_employer_groups) runs automatically
+            # inside batch_people.py between record import and similarity computation.
             self._safe_track_step_start("import_person_records")
             try:
                 self._people_importer.import_data(

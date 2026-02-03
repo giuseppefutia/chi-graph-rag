@@ -46,6 +46,7 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             self.similarity_threshold = 0.695
             self.same_employer_threshold = 0.60  # Lower threshold when employer confirms match
             self.use_louvain = True
+            self.enable_cascading_resolution = True  # Can be toggled off for ablation
             
             self._init_profiler(
                 "ChicagoBatchPeopleImporter",
@@ -139,6 +140,21 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             except Exception as e:
                 self._track_step_end(success=False, error=str(e))
                 raise
+            
+            # Step 2.5: Cascading resolution — resolve employer groups via OrganizationGroup
+            # Without cascading: raw employerId (org record IDs) used directly in similarity.
+            #   Records of same person at same true org may have DIFFERENT org record IDs
+            #   → treated as different employers → blocking → lower recall.
+            # With cascading: employerId resolved to OrganizationGroup clusterId.
+            #   Org resolution discovers same-org records → same resolvedEmployerGroup
+            #   → same-employer bonus threshold → higher recall.
+            if self.enable_cascading_resolution:
+                try:
+                    self.resolve_employer_groups()
+                except Exception as e:
+                    logging.warning(f"Cascading employer group resolution skipped: {e}")
+            else:
+                logging.info("  Cascading resolution: DISABLED (using raw employerId)")
             
             # Step 3: Create similarity
             self._track_step_start("person_create_similarity")
@@ -269,6 +285,13 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                 self._finalize_profiling()
                 return
             
+            # Step 1.5: Cascading resolution for new records
+            if self.enable_cascading_resolution:
+                try:
+                    self.resolve_employer_groups()
+                except Exception as e:
+                    logging.warning(f"Cascading employer group resolution skipped: {e}")
+            
             # Step 2: Find affected records
             self._track_step_start("person_find_affected")
             try:
@@ -393,7 +416,7 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             YIELD node
             WHERE node <> new AND NOT node:NewRecord
             WITH new, node, apoc.text.sorensenDiceSimilarity(name, node.fullName) as simil,
-                 new.employerId as emp1, node.employerId as emp2
+                 COALESCE(new.resolvedEmployerGroup, new.employerId) as emp1, COALESCE(node.resolvedEmployerGroup, node.employerId) as emp2
             WITH new, node, simil,
                  CASE
                    WHEN emp1 IS NOT NULL AND emp2 IS NOT NULL AND emp1 = emp2
@@ -480,7 +503,7 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                     YIELD node
                     WHERE node <> p AND id(node) > id(p)
                     WITH p, node, apoc.text.sorensenDiceSimilarity(name, node.fullName) as simil,
-                         p.employerId as emp1, node.employerId as emp2
+                         COALESCE(p.resolvedEmployerGroup, p.employerId) as emp1, COALESCE(node.resolvedEmployerGroup, node.employerId) as emp2
                     WITH p, node, simil,
                          CASE
                            WHEN emp1 IS NOT NULL AND emp2 IS NOT NULL AND emp1 = emp2
@@ -577,6 +600,45 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             logging.info("  Cleaned up labels")
         
         # =====================================================================
+        # EMPLOYER RESOLUTION: BASE + CASCADING
+        # =====================================================================
+        
+        def resolve_employer_groups(self):
+            """Resolve employer identity via OrganizationGroup (cascading resolution).
+            
+            Maps PersonRecord.employerId (org record ID) → OrganizationGroup.clusterId
+            by traversing: PersonRecord.employerId → Organization → OrganizationGroup.
+            
+            Without this step, PersonRecords use raw employerId (org record IDs) for
+            employer comparison. Two records of the same person may reference different
+            org records of the same true org → treated as different employers → blocking.
+            
+            With this step, org resolution discovers that different org records belong
+            to the same OrganizationGroup → same resolvedEmployerGroup → same employer
+            → lower threshold → higher recall.
+            
+            Example:
+              PersonRecord A → employerId "ORG_REC_001" (ACME CONSTRUCTION)
+              PersonRecord B → employerId "ORG_REC_002" (ACME CONST LLC)
+              ORG_REC_001 and ORG_REC_002 → same OrganizationGroup "org_group_42"
+              → A and B both get resolvedEmployerGroup = "org_group_42"
+              → same-employer threshold (0.60) instead of blocking
+            """
+            with self._driver.session(database=self._database) as session:
+                result = session.run("""
+                    MATCH (pr:PersonRecord)
+                    WHERE pr.employerId IS NOT NULL
+                    MATCH (o:Organization)
+                    WHERE o.id = pr.employerId OR o.trueEntityId = pr.employerId
+                    OPTIONAL MATCH (o)-[:BELONGS_TO_ORG_GROUP]->(og:OrganizationGroup)
+                    SET pr.resolvedEmployerGroup = COALESCE(og.clusterId, o.id)
+                    RETURN count(pr) as resolved
+                """).single()
+                count = result['resolved'] if result else 0
+                logging.info(f"  Cascading resolution: resolved employer groups for {count:,} PersonRecords")
+                return count
+        
+        # =====================================================================
         # FULL CLUSTERING HELPERS
         # =====================================================================
         
@@ -598,7 +660,7 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                     CALL db.index.fulltext.queryNodes('person_record_fullName', apoc.text.join(words, ' AND '))
                     YIELD node WHERE node <> p AND id(node) > id(p)
                     WITH p, node, apoc.text.sorensenDiceSimilarity(name, node.fullName) as simil,
-                         p.employerId as emp1, node.employerId as emp2
+                         COALESCE(p.resolvedEmployerGroup, p.employerId) as emp1, COALESCE(node.resolvedEmployerGroup, node.employerId) as emp2
                     WITH p, node, simil,
                          CASE
                            WHEN emp1 IS NOT NULL AND emp2 IS NOT NULL AND emp1 = emp2

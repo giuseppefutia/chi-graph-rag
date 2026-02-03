@@ -220,6 +220,8 @@ class IntegratedExperimentConfig:
     neo4j_database: str = "synthetic"
     enable_wandb: bool = False
     person_similarity_threshold: float = 0.90
+    enable_cascading_resolution: bool = True   # Org→Person cascading employer groups
+    enable_contract_signal: bool = True         # Contract co-occurrence for orgs
     
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -411,12 +413,19 @@ class IntegratedExperimentRunner:
             from synthetic_importer import synthetic_importer_factory, MinimalBaseImporter
         
         SyntheticImporter = synthetic_importer_factory(MinimalBaseImporter, "neo4j")
-        importer = SyntheticImporter(database=self.config.neo4j_database, use_louvain=use_louvain,
-                                     person_similarity_threshold=self.config.person_similarity_threshold)
+        importer = SyntheticImporter(
+            database=self.config.neo4j_database,
+            use_louvain=use_louvain,
+            person_similarity_threshold=self.config.person_similarity_threshold,
+            enable_cascading_resolution=self.config.enable_cascading_resolution,
+            enable_contract_signal=self.config.enable_contract_signal,
+        )
         importer._driver = self.driver
         importer._database = self.config.neo4j_database
         importer._init_batch_importers()
         logging.info(f"  Person similarity threshold: {self.config.person_similarity_threshold}")
+        logging.info(f"  Cascading resolution: {'ON' if self.config.enable_cascading_resolution else 'OFF'}")
+        logging.info(f"  Contract co-occurrence: {'ON' if self.config.enable_contract_signal else 'OFF'}")
         return importer
     
     def _extract_profiler_metrics(self, day_result):
@@ -502,7 +511,21 @@ class IntegratedExperimentRunner:
         
         logging.info(f"\n--- Importing Data (Day {day}) ---")
         try:
-            stats = self.importer.import_integrated_data(person_file=person_path, org_file=org_path, batch_day=day)
+            # Use extended import when contract data is available
+            if self.config.contract_records_data_path:
+                stats = self.importer.import_extended_data(
+                    person_file=person_path,
+                    org_file=org_path,
+                    department_file=self.config.department_data_path,
+                    contract_file=self.config.contract_data_path,
+                    contract_records_file=self.config.contract_records_data_path,
+                    person_dept_file=self.config.person_dept_assignments_path,
+                    batch_day=day
+                )
+            else:
+                stats = self.importer.import_integrated_data(
+                    person_file=person_path, org_file=org_path, batch_day=day
+                )
             logging.info(f"  Imported: {stats.get('person_records_imported', 0)} persons, {stats.get('org_records_imported', 0)} orgs")
         except Exception as e:
             logging.error(f"Import failed: {e}")
@@ -673,13 +696,14 @@ class IntegratedExperimentRunner:
         Calculate accuracy of Person -> Organization links against ground truth.
         
         For each WORKS_FOR_ORG relationship, checks if ANY PersonRecord that resolved
-        to that Person has an employerId matching the Organization's trueEntityId.
+        to that Person has an employerId matching the Organization (by record ID or trueEntityId).
         """
         query = """
         MATCH (p:Person)-[r:WORKS_FOR_ORG]->(o:Organization)
         WITH p, o
         OPTIONAL MATCH (pr:PersonRecord)-[:RECORD_RESOLVED_TO]->(p)
-        WHERE pr.employerId IS NOT NULL AND pr.employerId = o.trueEntityId
+        WHERE pr.employerId IS NOT NULL 
+          AND (pr.employerId = o.id OR pr.employerId = o.trueEntityId)
         WITH p, o, count(pr) as matching_records
         RETURN 
             count(*) as total_links,
@@ -860,6 +884,18 @@ def main():
     parser.add_argument('--enable-wandb', action='store_true')
     parser.add_argument('--person-threshold', type=float, default=0.90,
                         help='Person similarity threshold (Sørensen-Dice, default: 0.90)')
+    parser.add_argument('--no-cascading', action='store_true',
+                        help='Disable cascading org→person resolution')
+    parser.add_argument('--no-contract-signal', action='store_true',
+                        help='Disable contract co-occurrence signal for orgs')
+    parser.add_argument('--department-data', default=None,
+                        help='Path to departments CSV (enables extended mode)')
+    parser.add_argument('--contract-data', default=None,
+                        help='Path to contracts CSV (enables extended mode)')
+    parser.add_argument('--contract-records-data', default=None,
+                        help='Path to contract records CSV (enables contract co-occurrence)')
+    parser.add_argument('--person-dept-data', default=None,
+                        help='Path to person-department assignments CSV')
     args = parser.parse_args()
     
     experiment_name = args.experiment_name or f"integrated_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
@@ -883,6 +919,12 @@ def main():
         neo4j_database=args.database,
         enable_wandb=args.enable_wandb,
         person_similarity_threshold=args.person_threshold,
+        enable_cascading_resolution=not args.no_cascading,
+        enable_contract_signal=not args.no_contract_signal,
+        department_data_path=args.department_data,
+        contract_data_path=args.contract_data,
+        contract_records_data_path=args.contract_records_data,
+        person_dept_assignments_path=args.person_dept_data,
     )
     runner = IntegratedExperimentRunner(config)
     report = runner.run()
