@@ -12,6 +12,11 @@ Workflow:
 6. Feed back to Decision Engine for adaptive thresholds
 7. Generate comprehensive reports
 
+Decision Engine Modes:
+- rule: Static threshold-based decisions (original)
+- gim: Graph Impact Metrics with evidence-based decisions
+- adaptive: Graph-contextual learning with progressive sophistication (NEW)
+
 Usage:
     from mlops_evaluation.experiment_runner_integrated import (
         IntegratedExperimentRunner, IntegratedExperimentConfig
@@ -24,6 +29,7 @@ Usage:
         ground_truth_path="data/synthetic/ground_truth.json",
         output_dir="results/",
         neo4j_password="password",
+        decision_engine_mode="adaptive",  # NEW: Use adaptive decisions
     )
     
     runner = IntegratedExperimentRunner(config)
@@ -135,6 +141,7 @@ class IntegratedDayResult:
     update_decision: str = ""
     clustering_algorithm: str = ""
     decision_reason: str = ""
+    decision_level: int = 0  # NEW: For adaptive engine (1=exploration, 2=outcome, 3=context)
     
     # Per-entity results
     person_result: Optional[EntityDayResult] = None
@@ -156,6 +163,9 @@ class IntegratedDayResult:
     total_duration_sec: float = 0.0
     total_records_processed: int = 0
     
+    # GIM/Adaptive-specific metrics
+    gim_metrics: Dict[str, Any] = field(default_factory=dict)
+    
     def to_dict(self) -> Dict[str, Any]:
         return {
             'day': self.day,
@@ -165,6 +175,7 @@ class IntegratedDayResult:
             'update_decision': self.update_decision,
             'clustering_algorithm': self.clustering_algorithm,
             'decision_reason': self.decision_reason,
+            'decision_level': self.decision_level,
             'person_result': self.person_result.to_dict() if self.person_result else None,
             'org_result': self.org_result.to_dict() if self.org_result else None,
             'cross_entity_links_created': self.cross_entity_links_created,
@@ -177,6 +188,7 @@ class IntegratedDayResult:
             'dept_contract_links_created': self.dept_contract_links_created,
             'total_duration_sec': self.total_duration_sec,
             'total_records_processed': self.total_records_processed,
+            'gim_metrics': self.gim_metrics,
         }
 
 
@@ -222,6 +234,7 @@ class IntegratedExperimentConfig:
     person_similarity_threshold: float = 0.90
     enable_cascading_resolution: bool = True   # Org→Person cascading employer groups
     enable_contract_signal: bool = True         # Contract co-occurrence for orgs
+    decision_engine_mode: str = "rule"          # "rule", "gim", or "adaptive"
     
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -325,6 +338,7 @@ class IntegratedExperimentRunner:
         self.driver = None
         self.metrics_store = None
         self.decision_engine = None
+        self.gim_adapter = None  # GIM or Adaptive decision adapter
         self.person_evaluator = None
         self.org_evaluator = None
         self.ground_truth = None
@@ -365,21 +379,47 @@ class IntegratedExperimentRunner:
         except ImportError:
             self.metrics_store = None
         
+        # =====================================================================
+        # DECISION ENGINE INITIALIZATION - SUPPORTS RULE, GIM, AND ADAPTIVE
+        # =====================================================================
         if self.config.use_decision_engine:
             try:
-                try:
-                    from .update_decision_engine import UpdateDecisionEngine, SubgraphUpdatePolicy
-                except ImportError:
-                    from update_decision_engine import UpdateDecisionEngine, SubgraphUpdatePolicy
-                default_policies = {
-                    'person': SubgraphUpdatePolicy(subgraph_name='person'),
-                    'organization': SubgraphUpdatePolicy(subgraph_name='organization'),
-                }
-                self.decision_engine = UpdateDecisionEngine(policies=default_policies)
-                logging.info("DecisionEngine initialized")
+                if self.config.decision_engine_mode == 'adaptive':
+                    # Use Adaptive decision engine (graph-contextual learning)
+                    try:
+                        from .adaptive_decision_engine import AdaptiveDecisionEngine
+                    except ImportError:
+                        from adaptive_decision_engine import AdaptiveDecisionEngine
+                    self.gim_adapter = AdaptiveDecisionEngine(self.driver, self.config.neo4j_database)
+                    self.decision_engine = None  # Not using rule-based engine
+                    logging.info("Adaptive DecisionEngine initialized (graph-contextual)")
+                elif self.config.decision_engine_mode == 'gim':
+                    # Use GIM-based decision engine
+                    try:
+                        from .gim_decision_adapter import GIMDecisionAdapter
+                    except ImportError:
+                        from gim_decision_adapter import GIMDecisionAdapter
+                    self.gim_adapter = GIMDecisionAdapter(self.driver, self.config.neo4j_database)
+                    self.decision_engine = None  # Not using rule-based engine
+                    logging.info("GIM DecisionAdapter initialized")
+                else:
+                    # Use rule-based decision engine (original behavior)
+                    try:
+                        from .update_decision_engine import UpdateDecisionEngine, SubgraphUpdatePolicy
+                    except ImportError:
+                        from update_decision_engine import UpdateDecisionEngine, SubgraphUpdatePolicy
+                    default_policies = {
+                        'person': SubgraphUpdatePolicy(subgraph_name='person'),
+                        'organization': SubgraphUpdatePolicy(subgraph_name='organization'),
+                    }
+                    self.decision_engine = UpdateDecisionEngine(policies=default_policies)
+                    logging.info("Rule-based DecisionEngine initialized")
             except Exception as e:
                 logging.warning(f"DecisionEngine not available: {e}")
+                import traceback
+                traceback.print_exc()
                 self.decision_engine = None
+                self.gim_adapter = None
         
         try:
             try:
@@ -508,6 +548,8 @@ class IntegratedExperimentRunner:
         day_result.update_decision = decision.get('update_decision', '')
         day_result.clustering_algorithm = recommended_clustering
         day_result.decision_reason = decision.get('reason', '')
+        day_result.decision_level = decision.get('level', 0)  # For adaptive engine
+        day_result.gim_metrics = decision.get('gim_metrics', {})
         
         logging.info(f"\n--- Importing Data (Day {day}) ---")
         try:
@@ -570,6 +612,14 @@ class IntegratedExperimentRunner:
                 person_result.orphan_ratio = quality.get('orphan_ratio', 0)
                 logging.info(f"  Persons: F1={person_result.resolution_f1:.4f}, clusters={person_result.total_clusters}")
                 day_result.person_result = person_result
+                
+                # Feed quality back to GIM/Adaptive adapter for learning
+                if self.gim_adapter is not None:
+                    self.gim_adapter.add_quality_observation({
+                        'precision': person_result.resolution_precision,
+                        'recall': person_result.resolution_recall,
+                        'f1': person_result.resolution_f1,
+                    })
             except Exception as e:
                 logging.error(f"Person evaluation failed: {e}")
         
@@ -587,7 +637,7 @@ class IntegratedExperimentRunner:
         return day_result
     
     # =========================================================================
-    # FIX #2: Count records from CSV before import
+    # COUNT RECORDS FROM CSV
     # =========================================================================
     
     def _count_records_for_day(self, filepath: str, day: int, entity_type: str) -> int:
@@ -604,29 +654,155 @@ class IntegratedExperimentRunner:
             logging.warning(f"Could not count records from {filepath}: {e}")
             return 0
     
+    # =========================================================================
+    # DECISION ENGINE METHODS - SUPPORTS RULE, GIM, AND ADAPTIVE
+    # =========================================================================
+    
     def _get_decision(self, day: int, entity_type: str, last_quality: Dict[str, float]) -> Dict[str, Any]:
-        """Query decision engine for update strategy."""
-        if not self.config.use_decision_engine or not self.decision_engine:
-            return {'update_decision': self.config.update_strategy, 'clustering_algorithm': self.current_clustering_algorithm, 'reason': 'Decision engine disabled'}
+        """
+        Query decision engine for update strategy.
         
+        Routes to appropriate decision engine based on config:
+        - adaptive: Graph-contextual learning engine
+        - gim: Graph Impact Metrics engine
+        - rule: Static threshold-based engine
+        """
+        # Check if any decision engine is available
+        if not self.config.use_decision_engine:
+            return {
+                'update_decision': self.config.update_strategy, 
+                'clustering_algorithm': self.current_clustering_algorithm, 
+                'reason': 'Decision engine disabled'
+            }
+        
+        # Use GIM/Adaptive adapter if configured
+        if self.gim_adapter is not None:
+            if self.config.decision_engine_mode == 'adaptive':
+                return self._get_adaptive_decision(day, entity_type, last_quality)
+            else:
+                return self._get_gim_decision(day, entity_type, last_quality)
+        
+        # Use rule-based engine
+        if self.decision_engine is not None:
+            return self._get_rule_based_decision(day, entity_type, last_quality)
+        
+        # Fallback if nothing available
+        return {
+            'update_decision': self.config.update_strategy, 
+            'clustering_algorithm': self.current_clustering_algorithm, 
+            'reason': 'No decision engine available'
+        }
+    
+    def _get_adaptive_decision(self, day: int, entity_type: str, last_quality: Dict[str, float]) -> Dict[str, Any]:
+        """
+        Get decision from Adaptive decision engine.
+        
+        Uses graph-contextual learning with progressive sophistication:
+        - Level 1 (Days 0-5): Exploration
+        - Level 2 (Days 5-15): Outcome-based
+        - Level 3 (Days 15+): Context-aware
+        """
         try:
+            # Call adaptive engine's decide() method
+            result = self.gim_adapter.decide()
+            
+            # Extract result fields
+            update_decision = result.action.value if hasattr(result.action, 'value') else str(result.action)
+            algorithm = result.algorithm
+            reason = result.reason
+            confidence = result.confidence
+            level = result.level.value if hasattr(result.level, 'value') else result.level
+            
+            # Handle skip -> incremental conversion
+            if update_decision == 'skip':
+                update_decision = 'incremental'
+                reason = f"Processing (adaptive suggested skip: {reason})"
+            
+            # Log decision details
+            level_names = {1: 'Exploration', 2: 'Outcome-Based', 3: 'Context-Aware'}
+            level_name = level_names.get(level, f'Level {level}')
+            
+            logging.info(f"  Adaptive Engine: {update_decision} (clustering: {algorithm})")
+            logging.info(f"    Level: {level_name}")
+            logging.info(f"    Reason: {reason}")
+            logging.info(f"    Confidence: {confidence:.1%}")
+            
+            # Build GIM-compatible metrics dict
+            gim_metrics = {
+                'confidence': confidence,
+                'level': level,
+                'level_name': level_name,
+                'predictions': result.predictions,
+                'key_dimensions': result.key_dimensions,
+            }
+            
+            # Add graph dimensions if available
+            if result.graph_dimensions:
+                gim_metrics['graph_dimensions'] = result.graph_dimensions.to_dict()
+            
+            # Add correlations if available (Level 3)
+            if result.correlations:
+                gim_metrics['correlations'] = result.correlations
+            
+            return {
+                'update_decision': update_decision,
+                'clustering_algorithm': algorithm,
+                'reason': reason,
+                'level': level,
+                'gim_metrics': gim_metrics,
+            }
+            
+        except Exception as e:
+            logging.warning(f"Adaptive decision error: {e}, using defaults")
+            import traceback
+            traceback.print_exc()
+            return {
+                'update_decision': self.config.update_strategy, 
+                'clustering_algorithm': self.current_clustering_algorithm, 
+                'reason': f'Adaptive fallback due to error: {e}',
+                'level': 0,
+                'gim_metrics': {}
+            }
+    
+    def _get_gim_decision(self, day: int, entity_type: str, last_quality: Dict[str, float]) -> Dict[str, Any]:
+        """
+        Get decision from GIM-based adapter.
+        
+        Uses GraphImpactAnalyzer for evidence-based decisions with:
+        - Impact metrics
+        - Degradation forecasting
+        - Pareto-optimal algorithm selection
+        """
+        try:
+            # Initialize baseline on day 0
+            if day == 0:
+                self.gim_adapter.initialize_baseline()
+                logging.info(f"  GIM Decision Engine: incremental (clustering: {self.current_clustering_algorithm})")
+                logging.info(f"    Reason: Day 0 - Initial load (baseline captured)")
+                return {
+                    'update_decision': 'incremental', 
+                    'clustering_algorithm': self.current_clustering_algorithm, 
+                    'reason': 'Day 0 - Initial load (GIM baseline captured)',
+                    'gim_metrics': {}
+                }
+            
+            # Build compatible inputs for GIM adapter
             try:
                 from .update_decision_engine import ExplainabilitySnapshot, DataChangeMetrics
             except ImportError:
                 from update_decision_engine import ExplainabilitySnapshot, DataChangeMetrics
             
-            if day == 0:
-                logging.info(f"  Decision Engine: incremental (clustering: {self.current_clustering_algorithm})")
-                logging.info(f"    Reason: Day 0 - Initial load")
-                return {'update_decision': 'incremental', 'clustering_algorithm': self.current_clustering_algorithm, 'reason': 'Day 0 - Initial load (always process)'}
-            
-            # FIX #2: Count from CSV instead of database
+            # Get current state metrics
             baseline_records = self._get_record_count(entity_type)
             filepath = self.config.person_data_path if entity_type == "person" else self.config.org_data_path
             new_records_count = self._count_records_for_day(filepath, day, entity_type) if filepath else 0
             current_records = baseline_records + new_records_count
             
-            change_metrics = DataChangeMetrics.compute(current_count=current_records, baseline_count=baseline_records)
+            change_metrics = DataChangeMetrics.compute(
+                current_count=current_records, 
+                baseline_count=baseline_records
+            )
+            
             total_records = max(1, current_records)
             resolved = self._get_resolved_count(entity_type)
             clusters = self._get_cluster_count(entity_type)
@@ -640,9 +816,116 @@ class IntegratedExperimentRunner:
                 subgraph_staleness={entity_type: day * 24.0},
                 resolution_completeness=resolved / total_records,
             )
-            baseline_state = ExplainabilitySnapshot(entity_coverage=1 - last_quality.get('orphan_ratio', 0.5), orphan_ratio=last_quality.get('orphan_ratio', 0.5)) if day > 0 else None
             
-            result = self.decision_engine.evaluate(subgraph=entity_type, current_state=current_state, baseline_state=baseline_state, change_metrics=change_metrics, historical_precision=last_quality.get('precision', 0.5))
+            # Call GIM adapter
+            result = self.gim_adapter.evaluate(
+                subgraph=entity_type,
+                current_state=current_state,
+                baseline_state=None,
+                change_metrics=change_metrics,
+                historical_precision=last_quality.get('precision', 0.5)
+            )
+            
+            # Process result
+            update_decision = result.update_decision.value
+            if update_decision == 'skip':
+                update_decision = 'incremental'
+                reason = f"Processing (GIM suggested skip: {result.update_reason})"
+            else:
+                reason = result.update_reason
+            
+            # Log decision details
+            logging.info(f"  GIM Decision Engine: {update_decision} (clustering: {result.clustering_algorithm})")
+            logging.info(f"    Reason: {reason}")
+            logging.info(f"    Confidence: {result.confidence:.1%}")
+            logging.info(f"    Impact: {result.impact_severity}")
+            if result.clustering_reason:
+                logging.info(f"    Algorithm: {result.clustering_reason}")
+            
+            return {
+                'update_decision': update_decision, 
+                'clustering_algorithm': result.clustering_algorithm, 
+                'reason': reason,
+                'clustering_reason': result.clustering_reason,
+                'record_delta': result.record_delta,
+                'gim_metrics': {
+                    'confidence': result.confidence,
+                    'impact_severity': result.impact_severity,
+                    'impact_metrics': result.impact_metrics,
+                    'degradation_forecast': result.degradation_forecast,
+                    'algorithm_comparison': result.algorithm_comparison,
+                }
+            }
+            
+        except Exception as e:
+            logging.warning(f"GIM decision error: {e}, using defaults")
+            import traceback
+            traceback.print_exc()
+            return {
+                'update_decision': self.config.update_strategy, 
+                'clustering_algorithm': self.current_clustering_algorithm, 
+                'reason': f'GIM fallback due to error: {e}',
+                'gim_metrics': {}
+            }
+    
+    def _get_rule_based_decision(self, day: int, entity_type: str, last_quality: Dict[str, float]) -> Dict[str, Any]:
+        """
+        Get decision from rule-based engine (original logic).
+        
+        Uses UpdateDecisionEngine with static thresholds.
+        """
+        try:
+            try:
+                from .update_decision_engine import ExplainabilitySnapshot, DataChangeMetrics
+            except ImportError:
+                from update_decision_engine import ExplainabilitySnapshot, DataChangeMetrics
+            
+            if day == 0:
+                logging.info(f"  Decision Engine: incremental (clustering: {self.current_clustering_algorithm})")
+                logging.info(f"    Reason: Day 0 - Initial load")
+                return {
+                    'update_decision': 'incremental', 
+                    'clustering_algorithm': self.current_clustering_algorithm, 
+                    'reason': 'Day 0 - Initial load (always process)'
+                }
+            
+            # Compute metrics
+            baseline_records = self._get_record_count(entity_type)
+            filepath = self.config.person_data_path if entity_type == "person" else self.config.org_data_path
+            new_records_count = self._count_records_for_day(filepath, day, entity_type) if filepath else 0
+            current_records = baseline_records + new_records_count
+            
+            change_metrics = DataChangeMetrics.compute(
+                current_count=current_records, 
+                baseline_count=baseline_records
+            )
+            
+            total_records = max(1, current_records)
+            resolved = self._get_resolved_count(entity_type)
+            clusters = self._get_cluster_count(entity_type)
+            
+            current_state = ExplainabilitySnapshot(
+                entity_coverage=resolved / total_records,
+                orphan_ratio=last_quality.get('orphan_ratio', 0.5),
+                cluster_modularity=0.5,
+                singleton_ratio=0.3,
+                avg_cluster_size=resolved / max(1, clusters),
+                subgraph_staleness={entity_type: day * 24.0},
+                resolution_completeness=resolved / total_records,
+            )
+            baseline_state = ExplainabilitySnapshot(
+                entity_coverage=1 - last_quality.get('orphan_ratio', 0.5), 
+                orphan_ratio=last_quality.get('orphan_ratio', 0.5)
+            ) if day > 0 else None
+            
+            # Call rule-based engine
+            result = self.decision_engine.evaluate(
+                subgraph=entity_type, 
+                current_state=current_state, 
+                baseline_state=baseline_state, 
+                change_metrics=change_metrics, 
+                historical_precision=last_quality.get('precision', 0.5)
+            )
             
             update_decision = result.update_decision.value
             if update_decision == 'skip':
@@ -651,16 +934,26 @@ class IntegratedExperimentRunner:
             else:
                 reason = result.update_reason
             
-            logging.info(f"Decision for '{entity_type}': DecisionResult(update={update_decision}, clustering={result.clustering_algorithm.value})")
             logging.info(f"  Decision Engine: {update_decision} (clustering: {result.clustering_algorithm.value})")
             logging.info(f"    Reason: {reason}")
             if result.clustering_reason:
                 logging.info(f"    Clustering: {result.clustering_reason}")
             
-            return {'update_decision': update_decision, 'clustering_algorithm': result.clustering_algorithm.value, 'reason': reason, 'clustering_reason': result.clustering_reason, 'record_delta': result.record_delta}
+            return {
+                'update_decision': update_decision, 
+                'clustering_algorithm': result.clustering_algorithm.value, 
+                'reason': reason, 
+                'clustering_reason': result.clustering_reason, 
+                'record_delta': result.record_delta
+            }
+            
         except Exception as e:
             logging.warning(f"Decision engine error: {e}, using defaults")
-            return {'update_decision': self.config.update_strategy, 'clustering_algorithm': self.current_clustering_algorithm, 'reason': f'Fallback due to error: {e}'}
+            return {
+                'update_decision': self.config.update_strategy, 
+                'clustering_algorithm': self.current_clustering_algorithm, 
+                'reason': f'Fallback due to error: {e}'
+            }
     
     def _evaluate_entity_quality(self, entity_type: str, importer=None) -> Dict[str, float]:
         """Evaluate clustering quality against ground truth."""
@@ -688,7 +981,7 @@ class IntegratedExperimentRunner:
         return {'precision': metrics.precision, 'recall': metrics.recall, 'f1': metrics.f1_score, 'explainability': explainability, 'orphan_ratio': orphan_ratio}
     
     # =========================================================================
-    # FIX #3: Cross-Entity Accuracy Calculation
+    # CROSS-ENTITY ACCURACY
     # =========================================================================
     
     def _calculate_cross_entity_accuracy(self) -> float:
@@ -747,6 +1040,7 @@ class IntegratedExperimentRunner:
         logging.info("STARTING INTEGRATED EXPERIMENT")
         logging.info(f"Experiment: {self.config.experiment_name}")
         logging.info(f"Strategy: {self.config.update_strategy}")
+        logging.info(f"Decision Engine: {self.config.decision_engine_mode}")
         logging.info(f"Days: {self.config.num_days}")
         logging.info("=" * 70)
         
@@ -775,6 +1069,8 @@ class IntegratedExperimentRunner:
                         self.report.total_org_records += day_result.org_result.records_processed
                 except Exception as e:
                     logging.error(f"Day {day} failed: {e}")
+                    import traceback
+                    traceback.print_exc()
                     self.report.days_skipped += 1
             
             self.report.end_time = datetime.now().isoformat()
@@ -802,7 +1098,7 @@ class IntegratedExperimentRunner:
             self.report.org_clusters = last_day.org_result.total_clusters
         
         self.report.total_cross_entity_links = sum(d.cross_entity_links_created for d in self.report.daily_results)
-        self.report.cross_entity_accuracy = self._calculate_cross_entity_accuracy()  # FIX #3
+        self.report.cross_entity_accuracy = self._calculate_cross_entity_accuracy()
         self.report.total_import_time_sec = sum(d.total_duration_sec for d in self.report.daily_results)
         heap_deltas = []
         for d in self.report.daily_results:
@@ -823,6 +1119,14 @@ class IntegratedExperimentRunner:
         with open(filepath, 'w') as f:
             json.dump(self.report.to_dict(), f, indent=2, default=str)
         logging.info(f"Report saved to {filepath}")
+        
+        # Export analysis if using GIM or Adaptive adapter
+        if self.gim_adapter is not None:
+            analysis_export_path = filepath.replace('.json', '_analysis.json')
+            with open(analysis_export_path, 'w') as f:
+                json.dump(self.gim_adapter.get_analysis_export(), f, indent=2, default=str)
+            logging.info(f"Analysis saved to {analysis_export_path}")
+        
         return filepath
     
     def print_summary(self):
@@ -832,6 +1136,7 @@ class IntegratedExperimentRunner:
         print("=" * 70)
         print(f"Experiment: {self.config.experiment_name}")
         print(f"Strategy: {self.report.strategy}")
+        print(f"Decision Engine: {self.config.decision_engine_mode}")
         print(f"Duration: {self.report.total_duration_sec:.2f} seconds")
         print(f"\n--- Person Entity Resolution ---")
         print(f"Records: {self.report.total_person_records:,}")
@@ -851,11 +1156,42 @@ class IntegratedExperimentRunner:
         print(f"\n--- Decision Engine ---")
         print(f"Days processed: {self.report.days_processed}")
         print(f"Days skipped: {self.report.days_skipped}")
+        
+        # Print adaptive engine summary if available
+        if self.config.decision_engine_mode == 'adaptive' and self.gim_adapter is not None:
+            try:
+                export = self.gim_adapter.get_analysis_export()
+                summary = export.get('summary', {})
+                print(f"\n--- Adaptive Engine Summary ---")
+                print(f"  Louvain avg F1: {summary.get('louvain_avg_f1', 0):.4f}")
+                print(f"  WCC avg F1: {summary.get('wcc_avg_f1', 0):.4f}")
+                print(f"  Total rebuilds: {summary.get('total_rebuilds', 0)}")
+                if hasattr(self.gim_adapter, 'correlations') and self.gim_adapter.correlations:
+                    print(f"  Learned correlations: {len(self.gim_adapter.correlations.get('louvain', {}))} dimensions")
+            except Exception:
+                pass
+        
+        # Print daily decisions
         for day_result in self.report.daily_results:
             if day_result.skipped:
                 print(f"  Day {day_result.day}: SKIPPED - {day_result.skip_reason}")
             else:
-                print(f"  Day {day_result.day}: {day_result.update_decision} (clustering: {day_result.clustering_algorithm})")
+                # Build info string based on engine type
+                extra_info = ""
+                if day_result.gim_metrics:
+                    if 'level_name' in day_result.gim_metrics:
+                        # Adaptive engine
+                        level = day_result.gim_metrics.get('level_name', '')
+                        conf = day_result.gim_metrics.get('confidence', 0)
+                        extra_info = f" [Level: {level}, conf={conf:.0%}]"
+                    elif 'impact_severity' in day_result.gim_metrics:
+                        # GIM engine
+                        impact = day_result.gim_metrics.get('impact_severity', '')
+                        conf = day_result.gim_metrics.get('confidence', 0)
+                        extra_info = f" [GIM: {impact}, conf={conf:.0%}]"
+                
+                print(f"  Day {day_result.day}: {day_result.update_decision} (clustering: {day_result.clustering_algorithm}){extra_info}")
+        
         print(f"\n--- Performance ---")
         print(f"Max heap delta: {self.report.max_heap_delta_mb:.1f} MB")
         print("=" * 70 + "\n")
@@ -896,6 +1232,9 @@ def main():
                         help='Path to contract records CSV (enables contract co-occurrence)')
     parser.add_argument('--person-dept-data', default=None,
                         help='Path to person-department assignments CSV')
+    # Decision engine mode: rule, gim, or adaptive
+    parser.add_argument('--decision-engine', choices=['rule', 'gim', 'adaptive'], default='rule',
+                        help='Decision engine: rule (threshold), gim (impact), or adaptive (learning)')
     args = parser.parse_args()
     
     experiment_name = args.experiment_name or f"integrated_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
@@ -925,6 +1264,7 @@ def main():
         contract_data_path=args.contract_data,
         contract_records_data_path=args.contract_records_data,
         person_dept_assignments_path=args.person_dept_data,
+        decision_engine_mode=args.decision_engine,
     )
     runner = IntegratedExperimentRunner(config)
     report = runner.run()
