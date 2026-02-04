@@ -748,7 +748,8 @@ class IntegratedSyntheticGenerator:
         num_contracts: Optional[int] = None,
         person_dept_rate: float = 0.0,
         random_seed: Optional[int] = None,
-        compute_expected_edges: bool = True
+        compute_expected_edges: bool = True,
+        num_days: int = 5
     ):
         """
         Generate all synthetic data with cross-entity relationships.
@@ -761,6 +762,7 @@ class IntegratedSyntheticGenerator:
             person_dept_rate: Fraction of people to assign to departments (0 = none)
             random_seed: Random seed for reproducibility
             compute_expected_edges: Whether to compute expected similarity edges
+            num_days: Number of days to assign batch days
         """
         if random_seed is not None:
             random.seed(random_seed)
@@ -801,7 +803,7 @@ class IntegratedSyntheticGenerator:
         
         # Step 6: Assign batch days
         logging.info("\nStep 6: Assigning batch days...")
-        self._assign_batch_days()
+        self._assign_batch_days(num_days=num_days)
         
         # Step 7: Compute expected edges
         if compute_expected_edges:
@@ -1729,6 +1731,7 @@ if __name__ == '__main__':
     parser.add_argument('--num-contracts', type=int, default=None, help='Number of contracts (None=skip)')
     parser.add_argument('--person-dept-rate', type=float, default=0.0, help='Person-department assignment rate')
     parser.add_argument('--seed', type=int, default=None, help='Random seed')
+    parser.add_argument('--num-days', type=int, default=5, help='Number of batch days for simulation')
     
     args = parser.parse_args()
     
@@ -1742,6 +1745,7 @@ if __name__ == '__main__':
         num_departments=args.num_departments,
         num_contracts=args.num_contracts,
         person_dept_rate=args.person_dept_rate,
-        random_seed=args.seed
+        random_seed=args.seed,
+        num_days=args.num_days
     )
     generator.export_all(args.output_dir)
