@@ -1,5 +1,5 @@
 """
-Adaptive Decision Engine for Knowledge Graph MLOps
+Adaptive Decision Engine for Knowledge Graph MLOps — UNIFIED (Person + Org)
 
 A unified decision engine with progressive sophistication that learns from
 both outcomes and graph structure to make evidence-based decisions.
@@ -15,6 +15,7 @@ Key Features:
     3. Explores alternatives periodically (avoids getting stuck)
     4. Detects rebuild needs from structural indicators
     5. Provides explainable decisions with confidence scores
+    6. Captures Organization subgraph dimensions alongside Person
 
 Usage:
     from adaptive_decision_engine import AdaptiveDecisionEngine
@@ -25,9 +26,7 @@ Usage:
     decision = engine.decide()
     # ... run resolution with decision['algorithm'] ...
     engine.record_outcome({'precision': 0.88, 'recall': 0.67, 'f1': 0.76})
-
-Author: MLOps KG Pipeline
-Version: 2.0 (Graph-Contextual)
+    engine.record_org_outcome({'precision': 0.90, 'recall': 0.82, 'f1': 0.86})
 """
 
 import logging
@@ -67,18 +66,27 @@ class UpdateAction(Enum):
 @dataclass
 class GraphDimensions:
     """
-    Captured graph dimensions at a point in time.
+    Captured graph dimensions at a point in time — BOTH subgraphs.
     
     These dimensions are used to:
     1. Predict which algorithm will perform better
     2. Detect when rebuild is needed
     3. Explain decisions in terms of measurable properties
+    
+    Person dimensions (primary — used for algorithm prediction):
+        modularity, edge_weight_mean/std, cross_cluster_edge_ratio,
+        singleton_ratio, avg_cluster_size, giant_component_ratio,
+        edge_density, total_nodes/edges/clusters
+    
+    Organization dimensions (tracked for joint decision-making):
+        org_modularity, org_singleton_ratio, org_avg_cluster_size,
+        org_giant_component_ratio, org_edge_density,
+        org_total_nodes/edges/clusters
     """
     timestamp: str = ""
     day: int = 0
     
-    # ----- Tier 1: Algorithm Selection Indicators -----
-    # These directly predict algorithm behavior
+    # ===== PERSON SUBGRAPH — Tier 1: Algorithm Selection =====
     
     modularity: float = 0.0
     """Graph modularity (0-1). High = clear community structure, favors Louvain."""
@@ -95,8 +103,7 @@ class GraphDimensions:
     singleton_ratio: float = 0.0
     """Ratio of single-record clusters. High = under-merging, WCC might help."""
     
-    # ----- Tier 2: Graph Health Indicators -----
-    # These indicate overall graph quality
+    # ===== PERSON SUBGRAPH — Tier 2: Graph Health =====
     
     avg_cluster_size: float = 0.0
     """Average records per cluster. Tracks resolution aggressiveness."""
@@ -108,16 +115,15 @@ class GraphDimensions:
     """Actual edges / possible edges. Sparse = WCC safe, Dense = Louvain needed."""
     
     total_nodes: int = 0
-    """Total record nodes in graph."""
+    """Total person record nodes in graph."""
     
     total_edges: int = 0
-    """Total similarity edges in graph."""
+    """Total person similarity edges in graph."""
     
     total_clusters: int = 0
-    """Total entity clusters."""
+    """Total person entity clusters."""
     
-    # ----- Tier 3: Temporal Indicators -----
-    # These are computed from history, predict rebuild need
+    # ===== PERSON SUBGRAPH — Tier 3: Temporal Indicators =====
     
     modularity_delta: float = 0.0
     """Change in modularity from previous day. Negative = structure degrading."""
@@ -128,11 +134,49 @@ class GraphDimensions:
     edge_churn_ratio: float = 0.0
     """(added + removed edges) / total edges. High = volatile structure."""
     
+    # ===== ORGANIZATION SUBGRAPH =====
+    
+    org_modularity: float = 0.0
+    """Org subgraph modularity. Proxy from cross-cluster edge ratio."""
+    
+    org_edge_weight_mean: float = 0.0
+    """Average org similarity score."""
+    
+    org_edge_weight_std: float = 0.0
+    """Std dev of org similarity scores."""
+    
+    org_cross_cluster_edge_ratio: float = 0.0
+    """Org cross-group edge ratio."""
+    
+    org_singleton_ratio: float = 0.0
+    """Ratio of single-org groups. High = under-merging for orgs."""
+    
+    org_avg_cluster_size: float = 0.0
+    """Average orgs per OrganizationGroup."""
+    
+    org_giant_component_ratio: float = 0.0
+    """Largest org group / total org nodes."""
+    
+    org_edge_density: float = 0.0
+    """Org edge density."""
+    
+    org_total_nodes: int = 0
+    """Total Organization nodes."""
+    
+    org_total_edges: int = 0
+    """Total org similarity edges."""
+    
+    org_total_clusters: int = 0
+    """Total OrganizationGroup nodes."""
+    
+    org_modularity_delta: float = 0.0
+    """Change in org modularity from previous day."""
+    
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
     
     def get_feature_vector(self) -> Dict[str, float]:
-        """Get normalized feature vector for prediction."""
+        """Get normalized feature vector for prediction (Person dimensions)."""
         return {
             'modularity': self.modularity,
             'edge_weight_std': self.edge_weight_std,
@@ -142,6 +186,24 @@ class GraphDimensions:
             'edge_density': self.edge_density,
             'modularity_delta': self.modularity_delta,
         }
+    
+    def get_org_feature_vector(self) -> Dict[str, float]:
+        """Get normalized feature vector for org subgraph."""
+        return {
+            'org_modularity': self.org_modularity,
+            'org_edge_weight_std': self.org_edge_weight_std,
+            'org_cross_cluster_edge_ratio': self.org_cross_cluster_edge_ratio,
+            'org_singleton_ratio': self.org_singleton_ratio,
+            'org_giant_component_ratio': self.org_giant_component_ratio,
+            'org_edge_density': self.org_edge_density,
+            'org_modularity_delta': self.org_modularity_delta,
+        }
+    
+    def get_unified_feature_vector(self) -> Dict[str, float]:
+        """Get feature vector combining both subgraphs."""
+        features = self.get_feature_vector()
+        features.update(self.get_org_feature_vector())
+        return features
 
 
 @dataclass
@@ -177,32 +239,37 @@ class AdaptiveDecisionResult:
 
 
 # =============================================================================
-# DIMENSION TRACKER
+# DIMENSION TRACKER — UNIFIED (Person + Org)
 # =============================================================================
 
 class DimensionTracker:
     """
-    Captures graph dimensions from Neo4j.
+    Captures graph dimensions from Neo4j for BOTH Person and Organization subgraphs.
     
-    Queries the graph to extract structural metrics that predict
-    algorithm performance.
+    Person subgraph:
+        PersonRecord -[:IS_SIMILAR_TO]-> PersonRecord
+        PersonRecord -[:RECORD_RESOLVED_TO]-> Person
+    
+    Organization subgraph:
+        Organization -[:IS_SIMILAR_TO]-> Organization
+        Organization -[:BELONGS_TO_ORG_GROUP]-> OrganizationGroup
     """
     
     def __init__(self, driver, database: str):
         self.driver = driver
         self.database = database
         self.history: List[GraphDimensions] = []
-        self.previous_clusters: Dict[str, str] = {}  # record_id → cluster_id
+        self.previous_person_clusters: Dict[str, str] = {}  # record_id → cluster_id
     
     def capture(self, day: int) -> GraphDimensions:
         """
-        Capture current graph dimensions from Neo4j.
+        Capture current graph dimensions from Neo4j — BOTH subgraphs.
         
         Args:
             day: Current day number
             
         Returns:
-            GraphDimensions with all metrics populated
+            GraphDimensions with all metrics populated (person + org)
         """
         dims = GraphDimensions(
             timestamp=datetime.now().isoformat(),
@@ -210,55 +277,73 @@ class DimensionTracker:
         )
         
         try:
-            # Query all dimensions
-            dims.total_nodes, dims.total_edges = self._query_graph_size()
-            dims.total_clusters, dims.avg_cluster_size, dims.singleton_ratio = self._query_cluster_stats()
-            dims.edge_weight_mean, dims.edge_weight_std = self._query_edge_weights()
-            dims.modularity = self._query_modularity()
-            dims.cross_cluster_edge_ratio = self._query_cross_cluster_edges()
-            dims.giant_component_ratio = self._query_giant_component()
+            # ===== PERSON SUBGRAPH =====
+            dims.total_nodes, dims.total_edges = self._query_person_graph_size()
+            dims.total_clusters, dims.avg_cluster_size, dims.singleton_ratio = self._query_person_cluster_stats()
+            dims.edge_weight_mean, dims.edge_weight_std = self._query_person_edge_weights()
+            dims.modularity = self._query_person_modularity()
+            dims.cross_cluster_edge_ratio = self._query_person_cross_cluster_edges()
+            dims.giant_component_ratio = self._query_person_giant_component()
             dims.edge_density = self._compute_edge_density(dims.total_nodes, dims.total_edges)
             
-            # Compute temporal dimensions from history
+            # Person temporal dimensions
             if self.history:
                 prev = self.history[-1]
                 dims.modularity_delta = dims.modularity - prev.modularity
-                dims.edge_churn_ratio = self._compute_edge_churn(prev)
+                dims.edge_churn_ratio = self._compute_edge_churn(prev, 'person')
             
-            # Compute cluster churn
-            dims.cluster_churn_rate = self._compute_cluster_churn()
+            dims.cluster_churn_rate = self._compute_person_cluster_churn()
+            
+            # ===== ORGANIZATION SUBGRAPH (NEW) =====
+            dims.org_total_nodes, dims.org_total_edges = self._query_org_graph_size()
+            dims.org_total_clusters, dims.org_avg_cluster_size, dims.org_singleton_ratio = self._query_org_cluster_stats()
+            dims.org_edge_weight_mean, dims.org_edge_weight_std = self._query_org_edge_weights()
+            dims.org_modularity = self._query_org_modularity()
+            dims.org_cross_cluster_edge_ratio = self._query_org_cross_cluster_edges()
+            dims.org_giant_component_ratio = self._query_org_giant_component()
+            dims.org_edge_density = self._compute_edge_density(dims.org_total_nodes, dims.org_total_edges)
+            
+            # Org temporal dimensions
+            if self.history:
+                prev = self.history[-1]
+                dims.org_modularity_delta = dims.org_modularity - prev.org_modularity
             
         except Exception as e:
             logging.warning(f"DimensionTracker: Error capturing dimensions: {e}")
-            # Return partially filled dimensions
         
         self.history.append(dims)
         
         logging.info(f"DimensionTracker: Captured day {day}")
-        logging.info(f"  Modularity: {dims.modularity:.3f}, Singleton ratio: {dims.singleton_ratio:.1%}")
-        logging.info(f"  Edge weight std: {dims.edge_weight_std:.3f}, Cross-cluster: {dims.cross_cluster_edge_ratio:.1%}")
+        logging.info(f"  Person:  modularity={dims.modularity:.3f}, singletons={dims.singleton_ratio:.1%}, "
+                     f"nodes={dims.total_nodes}, edges={dims.total_edges}, clusters={dims.total_clusters}")
+        logging.info(f"  Org:     modularity={dims.org_modularity:.3f}, singletons={dims.org_singleton_ratio:.1%}, "
+                     f"nodes={dims.org_total_nodes}, edges={dims.org_total_edges}, clusters={dims.org_total_clusters}")
         
         return dims
     
-    def _query_graph_size(self) -> Tuple[int, int]:
-        """Query total nodes and edges."""
+    # =========================================================================
+    # PERSON SUBGRAPH QUERIES
+    # =========================================================================
+    
+    def _query_person_graph_size(self) -> Tuple[int, int]:
+        """Query total person record nodes and similarity edges."""
         query = """
-        MATCH (n) WHERE n:PersonRecord OR n:OrganizationRecord
+        MATCH (n:PersonRecord)
         WITH count(n) as nodes
-        MATCH ()-[r:IS_SIMILAR_TO]->()
+        OPTIONAL MATCH (:PersonRecord)-[r:IS_SIMILAR_TO]->(:PersonRecord)
         RETURN nodes, count(r) as edges
         """
         try:
             with self.driver.session(database=self.database) as session:
                 result = session.run(query).single()
                 if result:
-                    return result['nodes'], result['edges']
+                    return result['nodes'] or 0, result['edges'] or 0
         except Exception as e:
-            logging.warning(f"Query failed (graph_size): {e}")
+            logging.warning(f"Query failed (person_graph_size): {e}")
         return 0, 0
     
-    def _query_cluster_stats(self) -> Tuple[int, float, float]:
-        """Query cluster count, average size, and singleton ratio."""
+    def _query_person_cluster_stats(self) -> Tuple[int, float, float]:
+        """Query person cluster count, average size, and singleton ratio."""
         query = """
         MATCH (p:Person)
         WITH p, COUNT { (p)<-[:RECORD_RESOLVED_TO]-() } as cluster_size
@@ -280,13 +365,13 @@ class DimensionTracker:
                         result['singleton_ratio'] or 0.0
                     )
         except Exception as e:
-            logging.warning(f"Query failed (cluster_stats): {e}")
+            logging.warning(f"Query failed (person_cluster_stats): {e}")
         return 0, 1.0, 0.0
     
-    def _query_edge_weights(self) -> Tuple[float, float]:
-        """Query mean and std of edge weights."""
+    def _query_person_edge_weights(self) -> Tuple[float, float]:
+        """Query mean and std of person similarity edge weights."""
         query = """
-        MATCH ()-[r:IS_SIMILAR_TO]->()
+        MATCH (:PersonRecord)-[r:IS_SIMILAR_TO]->(:PersonRecord)
         WITH r.score as score
         WHERE score IS NOT NULL
         RETURN avg(score) as mean_weight,
@@ -301,23 +386,16 @@ class DimensionTracker:
                         result['std_weight'] or 0.0
                     )
         except Exception as e:
-            logging.warning(f"Query failed (edge_weights): {e}")
+            logging.warning(f"Query failed (person_edge_weights): {e}")
         return 0.0, 0.0
     
-    def _query_modularity(self) -> float:
-        """
-        Estimate modularity from cluster structure.
-        
-        Modularity Q = (edges within clusters - expected) / total edges
-        
-        For simplicity, we use a proxy: 1 - cross_cluster_edge_ratio
-        """
-        # Use cross-cluster ratio as proxy (true modularity requires full computation)
-        cross_ratio = self._query_cross_cluster_edges()
-        return max(0.0, 1.0 - cross_ratio * 2)  # Scale to [0, 1]
+    def _query_person_modularity(self) -> float:
+        """Estimate person subgraph modularity from cross-cluster ratio."""
+        cross_ratio = self._query_person_cross_cluster_edges()
+        return max(0.0, 1.0 - cross_ratio * 2)
     
-    def _query_cross_cluster_edges(self) -> float:
-        """Query ratio of edges connecting different clusters."""
+    def _query_person_cross_cluster_edges(self) -> float:
+        """Query ratio of person edges connecting different clusters."""
         query = """
         MATCH (a:PersonRecord)-[r:IS_SIMILAR_TO]->(b:PersonRecord)
         OPTIONAL MATCH (a)-[:RECORD_RESOLVED_TO]->(pa:Person)
@@ -334,11 +412,11 @@ class DimensionTracker:
                 if result:
                     return result['cross_ratio'] or 0.0
         except Exception as e:
-            logging.warning(f"Query failed (cross_cluster): {e}")
+            logging.warning(f"Query failed (person_cross_cluster): {e}")
         return 0.0
     
-    def _query_giant_component(self) -> float:
-        """Query ratio of nodes in largest connected component."""
+    def _query_person_giant_component(self) -> float:
+        """Query ratio of person records in largest cluster."""
         query = """
         MATCH (p:Person)
         WITH p, COUNT { (p)<-[:RECORD_RESOLVED_TO]-() } as cluster_size
@@ -357,26 +435,11 @@ class DimensionTracker:
                 if result:
                     return result['giant_ratio'] or 0.0
         except Exception as e:
-            logging.warning(f"Query failed (giant_component): {e}")
+            logging.warning(f"Query failed (person_giant_component): {e}")
         return 0.0
     
-    def _compute_edge_density(self, nodes: int, edges: int) -> float:
-        """Compute edge density: actual / possible edges."""
-        if nodes < 2:
-            return 0.0
-        possible = nodes * (nodes - 1) / 2
-        return edges / possible if possible > 0 else 0.0
-    
-    def _compute_edge_churn(self, prev: GraphDimensions) -> float:
-        """Estimate edge churn from edge count changes."""
-        if prev.total_edges == 0:
-            return 0.0
-        # Simplified: use absolute change as proxy
-        change = abs(self.history[-1].total_edges - prev.total_edges) if self.history else 0
-        return change / max(prev.total_edges, 1)
-    
-    def _compute_cluster_churn(self) -> float:
-        """Compute fraction of records that changed cluster."""
+    def _compute_person_cluster_churn(self) -> float:
+        """Compute fraction of person records that changed cluster."""
         query = """
         MATCH (r:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person)
         RETURN r.id as record_id, p.clusterId as cluster_id
@@ -386,34 +449,176 @@ class DimensionTracker:
                 results = session.run(query)
                 current_clusters = {r['record_id']: r['cluster_id'] for r in results}
                 
-                if not self.previous_clusters:
-                    self.previous_clusters = current_clusters
+                if not self.previous_person_clusters:
+                    self.previous_person_clusters = current_clusters
                     return 0.0
                 
-                # Count changes
                 changed = 0
                 total = 0
                 for record_id, cluster_id in current_clusters.items():
-                    if record_id in self.previous_clusters:
+                    if record_id in self.previous_person_clusters:
                         total += 1
-                        if self.previous_clusters[record_id] != cluster_id:
+                        if self.previous_person_clusters[record_id] != cluster_id:
                             changed += 1
                 
-                self.previous_clusters = current_clusters
+                self.previous_person_clusters = current_clusters
                 return changed / max(total, 1)
                 
         except Exception as e:
-            logging.warning(f"Query failed (cluster_churn): {e}")
+            logging.warning(f"Query failed (person_cluster_churn): {e}")
         return 0.0
+    
+    # =========================================================================
+    # ORGANIZATION SUBGRAPH QUERIES
+    # =========================================================================
+    
+    def _query_org_graph_size(self) -> Tuple[int, int]:
+        """Query total Organization nodes and similarity edges."""
+        query = """
+        MATCH (n:Organization)
+        WITH count(n) as nodes
+        OPTIONAL MATCH (:Organization)-[r:IS_SIMILAR_TO]->(:Organization)
+        RETURN nodes, count(r) as edges
+        """
+        try:
+            with self.driver.session(database=self.database) as session:
+                result = session.run(query).single()
+                if result:
+                    return result['nodes'] or 0, result['edges'] or 0
+        except Exception as e:
+            logging.warning(f"Query failed (org_graph_size): {e}")
+        return 0, 0
+    
+    def _query_org_cluster_stats(self) -> Tuple[int, float, float]:
+        """Query org group count, average size, and singleton ratio."""
+        query = """
+        MATCH (og:OrganizationGroup)
+        WITH og, COUNT { (og)<-[:BELONGS_TO_ORG_GROUP]-() } as group_size
+        WITH count(og) as total_groups,
+             avg(group_size) as avg_size,
+             sum(CASE WHEN group_size = 1 THEN 1 ELSE 0 END) as singletons
+        RETURN total_groups, avg_size,
+               CASE WHEN total_groups > 0
+                    THEN toFloat(singletons) / total_groups
+                    ELSE 0.0 END as singleton_ratio
+        """
+        try:
+            with self.driver.session(database=self.database) as session:
+                result = session.run(query).single()
+                if result:
+                    return (
+                        result['total_groups'] or 0,
+                        result['avg_size'] or 1.0,
+                        result['singleton_ratio'] or 0.0
+                    )
+        except Exception as e:
+            logging.warning(f"Query failed (org_cluster_stats): {e}")
+        return 0, 1.0, 0.0
+    
+    def _query_org_edge_weights(self) -> Tuple[float, float]:
+        """Query mean and std of org similarity edge weights."""
+        query = """
+        MATCH (:Organization)-[r:IS_SIMILAR_TO]->(:Organization)
+        WITH r.score as score
+        WHERE score IS NOT NULL
+        RETURN avg(score) as mean_weight,
+               stdev(score) as std_weight
+        """
+        try:
+            with self.driver.session(database=self.database) as session:
+                result = session.run(query).single()
+                if result:
+                    return (
+                        result['mean_weight'] or 0.0,
+                        result['std_weight'] or 0.0
+                    )
+        except Exception as e:
+            logging.warning(f"Query failed (org_edge_weights): {e}")
+        return 0.0, 0.0
+    
+    def _query_org_modularity(self) -> float:
+        """Estimate org subgraph modularity from cross-group edge ratio."""
+        cross_ratio = self._query_org_cross_cluster_edges()
+        return max(0.0, 1.0 - cross_ratio * 2)
+    
+    def _query_org_cross_cluster_edges(self) -> float:
+        """Query ratio of org edges connecting different OrganizationGroups."""
+        query = """
+        MATCH (a:Organization)-[r:IS_SIMILAR_TO]->(b:Organization)
+        OPTIONAL MATCH (a)-[:BELONGS_TO_ORG_GROUP]->(ga:OrganizationGroup)
+        OPTIONAL MATCH (b)-[:BELONGS_TO_ORG_GROUP]->(gb:OrganizationGroup)
+        WITH count(r) as total_edges,
+             sum(CASE WHEN ga <> gb OR ga IS NULL OR gb IS NULL THEN 1 ELSE 0 END) as cross_edges
+        RETURN CASE WHEN total_edges > 0
+                    THEN toFloat(cross_edges) / total_edges
+                    ELSE 0.0 END as cross_ratio
+        """
+        try:
+            with self.driver.session(database=self.database) as session:
+                result = session.run(query).single()
+                if result:
+                    return result['cross_ratio'] or 0.0
+        except Exception as e:
+            logging.warning(f"Query failed (org_cross_cluster): {e}")
+        return 0.0
+    
+    def _query_org_giant_component(self) -> float:
+        """Query ratio of org records in largest OrganizationGroup."""
+        query = """
+        MATCH (og:OrganizationGroup)
+        WITH og, COUNT { (og)<-[:BELONGS_TO_ORG_GROUP]-() } as group_size
+        ORDER BY group_size DESC
+        LIMIT 1
+        WITH group_size as largest
+        MATCH (n:Organization)
+        WITH largest, count(n) as total
+        RETURN CASE WHEN total > 0
+                    THEN toFloat(largest) / total
+                    ELSE 0.0 END as giant_ratio
+        """
+        try:
+            with self.driver.session(database=self.database) as session:
+                result = session.run(query).single()
+                if result:
+                    return result['giant_ratio'] or 0.0
+        except Exception as e:
+            logging.warning(f"Query failed (org_giant_component): {e}")
+        return 0.0
+    
+    # =========================================================================
+    # SHARED UTILITIES
+    # =========================================================================
+    
+    @staticmethod
+    def _compute_edge_density(nodes: int, edges: int) -> float:
+        """Compute edge density: actual / possible edges."""
+        if nodes < 2:
+            return 0.0
+        possible = nodes * (nodes - 1) / 2
+        return edges / possible if possible > 0 else 0.0
+    
+    def _compute_edge_churn(self, prev: GraphDimensions, subgraph: str = 'person') -> float:
+        """Estimate edge churn from edge count changes."""
+        if subgraph == 'person':
+            prev_edges = prev.total_edges
+            curr_edges = self.history[-1].total_edges if self.history else 0
+        else:
+            prev_edges = prev.org_total_edges
+            curr_edges = self.history[-1].org_total_edges if self.history else 0
+        
+        if prev_edges == 0:
+            return 0.0
+        change = abs(curr_edges - prev_edges)
+        return change / max(prev_edges, 1)
     
     def reset(self):
         """Reset tracker state."""
         self.history = []
-        self.previous_clusters = {}
+        self.previous_person_clusters = {}
 
 
 # =============================================================================
-# ADAPTIVE DECISION ENGINE
+# ADAPTIVE DECISION ENGINE — UNIFIED
 # =============================================================================
 
 class AdaptiveDecisionEngine:
@@ -450,16 +655,19 @@ class AdaptiveDecisionEngine:
         # Day counter
         self.day_count = 0
         
-        # Quality tracking
+        # Quality tracking — Person (primary, drives algorithm selection)
         self.quality_history: List[Dict[str, float]] = []
         
-        # Level 2: Outcome tracking
+        # Quality tracking — Organization
+        self.org_quality_history: List[Dict[str, float]] = []
+        
+        # Level 2: Outcome tracking (Person-based algorithm selection)
         self.algorithm_outcomes = {
             'louvain': [],  # List of F1 scores
             'wcc': []
         }
         
-        # Level 3: Dimension tracking
+        # Level 3: Dimension tracking (uses unified dimensions)
         self.dimension_tracker = DimensionTracker(driver, database)
         self.dimension_outcomes: List[Tuple[GraphDimensions, str, float]] = []
         self.correlations: Dict[str, Dict[str, float]] = {}
@@ -479,7 +687,7 @@ class AdaptiveDecisionEngine:
         except ImportError:
             self.UpdateDecision = UpdateAction
         
-        logging.info(f"AdaptiveDecisionEngine initialized for database: {database}")
+        logging.info(f"AdaptiveDecisionEngine v3.0 (Unified) initialized for database: {database}")
     
     # =========================================================================
     # MAIN INTERFACE
@@ -494,11 +702,11 @@ class AdaptiveDecisionEngine:
         """
         self.day_count += 1
         
-        # Capture current graph dimensions
+        # Capture current graph dimensions (BOTH subgraphs)
         dims = self.dimension_tracker.capture(self.day_count)
         self.last_dimensions = dims
         
-        # Check rebuild first (works at all levels)
+        # Check rebuild first (works at all levels, considers both subgraphs)
         should_rebuild, rebuild_reason = self._check_rebuild(dims)
         if should_rebuild:
             return self._rebuild_decision(rebuild_reason, dims)
@@ -524,7 +732,7 @@ class AdaptiveDecisionEngine:
     
     def record_outcome(self, quality: Dict[str, float], did_rebuild: bool = False):
         """
-        Record outcome for learning. Call AFTER evaluation.
+        Record PERSON outcome for learning. Call AFTER evaluation.
         
         Args:
             quality: Dict with 'precision', 'recall', 'f1' keys
@@ -543,7 +751,7 @@ class AdaptiveDecisionEngine:
         # Record for Level 2 (outcome-based)
         if self.last_algorithm:
             self.algorithm_outcomes[self.last_algorithm].append(f1)
-            logging.info(f"Recorded: {self.last_algorithm} → F1={f1:.4f}")
+            logging.info(f"Recorded (person): {self.last_algorithm} → F1={f1:.4f}")
         
         # Record for Level 3 (context-aware)
         if self.last_algorithm and self.last_dimensions:
@@ -566,6 +774,21 @@ class AdaptiveDecisionEngine:
         # Update correlations if we have enough data
         if len(self.dimension_outcomes) >= self.MIN_OBSERVATIONS_FOR_CONTEXT:
             self._update_correlations()
+    
+    def record_org_outcome(self, quality: Dict[str, float]):
+        """
+        Record ORGANIZATION outcome for observability.
+        
+        Args:
+            quality: Dict with 'precision', 'recall', 'f1' keys
+        """
+        observation = {
+            'timestamp': datetime.now().isoformat(),
+            'day': self.day_count,
+            **quality
+        }
+        self.org_quality_history.append(observation)
+        logging.info(f"Recorded (org): F1={quality.get('f1', 0):.4f}")
     
     def evaluate(self, subgraph: str, current_state: Any, baseline_state: Any,
                  change_metrics: Any, historical_precision: float = 0.5) -> Any:
@@ -606,12 +829,20 @@ class AdaptiveDecisionEngine:
     
     def add_quality_observation(self, quality: Dict[str, float]):
         """
-        Compatibility interface for adding quality observations.
+        Compatibility interface for adding PERSON quality observations.
         
         Wraps record_outcome().
         """
         did_rebuild = self.last_action == UpdateAction.FULL_REBUILD
         self.record_outcome(quality, did_rebuild)
+    
+    def add_org_quality_observation(self, quality: Dict[str, float]):
+        """
+        Compatibility interface ORGANIZATION quality observation.
+        
+        Called by experiment runner after org evaluation each day.
+        """
+        self.record_org_outcome(quality)
     
     # =========================================================================
     # LEVEL SELECTION
@@ -817,8 +1048,6 @@ class AdaptiveDecisionEngine:
         predicted = score / max(weight, 0.001)
         
         # Blend: more weight on empirical when we have few correlations
-        # With 7 dimensions at |corr| > 0.3, blend would be ~50/50
-        # With 1-2 dimensions, lean more on empirical
         blend_weight = min(0.5, len(meaningful_corrs) * 0.1)
         
         return (1 - blend_weight) * empirical + blend_weight * predicted
@@ -857,9 +1086,10 @@ class AdaptiveDecisionEngine:
                 logging.info(f"Correlations for {algo}: {top_3}")
     
     def _explain_dimensions(self, dims: GraphDimensions) -> str:
-        """Generate human-readable explanation of key dimensions."""
+        """Generate human-readable explanation of key dimensions (both subgraphs)."""
         explanations = []
         
+        # Person dimensions
         if dims.modularity < 0.3:
             explanations.append(f"low modularity ({dims.modularity:.2f})")
         elif dims.modularity > 0.5:
@@ -878,10 +1108,18 @@ class AdaptiveDecisionEngine:
         if dims.giant_component_ratio > 0.3:
             explanations.append(f"large component ({dims.giant_component_ratio:.0%})")
         
+        if dims.org_singleton_ratio > 0.8:
+            explanations.append(f"org singletons high ({dims.org_singleton_ratio:.0%})")
+        elif dims.org_singleton_ratio < 0.3:
+            explanations.append(f"org well-grouped ({dims.org_singleton_ratio:.0%})")
+        
+        if dims.org_giant_component_ratio > 0.3:
+            explanations.append(f"org giant component ({dims.org_giant_component_ratio:.0%})")
+        
         return "; ".join(explanations) if explanations else "normal structure"
     
     # =========================================================================
-    # REBUILD DETECTION
+    # REBUILD DETECTION — CONSIDERS BOTH SUBGRAPHS
     # =========================================================================
     
     def _check_rebuild(self, dims: GraphDimensions) -> Tuple[bool, str]:
@@ -894,47 +1132,68 @@ class AdaptiveDecisionEngine:
         reasons = []
         severity = 0
         
+        # ----- Person subgraph checks -----
+        
         # Check 1: Quality trend declining
         if len(self.quality_history) >= 5:
             recent_f1 = [q.get('f1', 0) for q in self.quality_history[-5:]]
             slope = self._compute_slope(recent_f1)
             
-            if slope < -0.03:  # Declining >3pp per day
-                reasons.append(f"Quality declining (slope={slope:.3f})")
+            if slope < -0.03:
+                reasons.append(f"Person quality declining (slope={slope:.3f})")
                 severity += 2
             elif slope < -0.01:
-                reasons.append(f"Quality slightly declining (slope={slope:.3f})")
+                reasons.append(f"Person quality slightly declining (slope={slope:.3f})")
                 severity += 1
         
         # Check 2: Modularity collapse
         if dims.modularity < 0.15:
-            reasons.append(f"Modularity collapsed ({dims.modularity:.3f})")
+            reasons.append(f"Person modularity collapsed ({dims.modularity:.3f})")
             severity += 2
         elif dims.modularity < 0.25:
-            reasons.append(f"Low modularity ({dims.modularity:.3f})")
+            reasons.append(f"Low person modularity ({dims.modularity:.3f})")
             severity += 1
         
         # Check 3: Rapid modularity decline
         if dims.modularity_delta < -0.1:
-            reasons.append(f"Modularity dropping ({dims.modularity_delta:.3f}/day)")
+            reasons.append(f"Person modularity dropping ({dims.modularity_delta:.3f}/day)")
             severity += 2
         
         # Check 4: High cluster churn
         if dims.cluster_churn_rate > 0.2:
-            reasons.append(f"High cluster churn ({dims.cluster_churn_rate:.0%})")
+            reasons.append(f"High person cluster churn ({dims.cluster_churn_rate:.0%})")
             severity += 1
         
         # Check 5: Giant component growing (over-merging)
         if dims.giant_component_ratio > 0.5:
-            reasons.append(f"Giant component ({dims.giant_component_ratio:.0%})")
+            reasons.append(f"Person giant component ({dims.giant_component_ratio:.0%})")
             severity += 1
         
-        # Check 6: Have rebuilds historically helped?
+        # Check 6: Org quality declining
+        if len(self.org_quality_history) >= 5:
+            recent_org_f1 = [q.get('f1', 0) for q in self.org_quality_history[-5:]]
+            org_slope = self._compute_slope(recent_org_f1)
+            
+            if org_slope < -0.03:
+                reasons.append(f"Org quality declining (slope={org_slope:.3f})")
+                severity += 1  # Lower weight than person — org is more stable
+        
+        # Check 7: Org giant component (over-merging orgs)
+        if dims.org_giant_component_ratio > 0.5:
+            reasons.append(f"Org giant component ({dims.org_giant_component_ratio:.0%})")
+            severity += 1
+        
+        # Check 8: Org modularity collapse
+        if dims.org_modularity < 0.15 and dims.org_total_edges > 0:
+            reasons.append(f"Org modularity collapsed ({dims.org_modularity:.3f})")
+            severity += 1
+        
+        # ----- Historical rebuild effectiveness -----
+        
         if self.rebuild_history:
             recent_rebuilds = self.rebuild_history[-3:]
             helped_count = sum(1 for r in recent_rebuilds if r.get('helped', False))
             if helped_count < len(recent_rebuilds) / 2:
-                # Rebuilds haven't been helping - reduce severity
                 severity -= 1
                 reasons.append("(rebuilds historically unhelpful)")
         
@@ -994,7 +1253,7 @@ class AdaptiveDecisionEngine:
         return num / den if den != 0 else 0.0
     
     # =========================================================================
-    # EXPORT & ANALYSIS
+    # EXPORT & ANALYSIS — NOW INCLUDES ORG DATA
     # =========================================================================
     
     def get_analysis_export(self) -> Dict[str, Any]:
@@ -1009,8 +1268,10 @@ class AdaptiveDecisionEngine:
                 'database': self.database,
                 'total_days': self.day_count,
                 'current_level': self._get_current_level().value,
+                'version': '3.0-unified',
             },
             'quality_history': self.quality_history,
+            'org_quality_history': self.org_quality_history,
             'algorithm_outcomes': {
                 'louvain': self.algorithm_outcomes['louvain'],
                 'wcc': self.algorithm_outcomes['wcc'],
@@ -1029,6 +1290,14 @@ class AdaptiveDecisionEngine:
                 ),
                 'total_rebuilds': len(self.rebuild_history),
                 'helpful_rebuilds': sum(1 for r in self.rebuild_history if r.get('helped', False)),
+                'org_final_f1': (
+                    self.org_quality_history[-1].get('f1', 0)
+                    if self.org_quality_history else 0
+                ),
+                'org_avg_f1': (
+                    statistics.mean([q.get('f1', 0) for q in self.org_quality_history[-5:]])
+                    if self.org_quality_history else 0
+                ),
             }
         }
     
@@ -1036,6 +1305,7 @@ class AdaptiveDecisionEngine:
         """Reset engine state for new experiment."""
         self.day_count = 0
         self.quality_history = []
+        self.org_quality_history = []
         self.algorithm_outcomes = {'louvain': [], 'wcc': []}
         self.dimension_tracker.reset()
         self.dimension_outcomes = []
@@ -1071,7 +1341,7 @@ def create_decision_engine(
         Decision engine instance
     """
     if mode == 'adaptive':
-        logging.info("Creating Adaptive decision engine (graph-contextual)")
+        logging.info("Creating Adaptive decision engine")
         return AdaptiveDecisionEngine(driver, database)
     elif mode == 'gim':
         logging.info("Creating GIM decision engine")
@@ -1091,7 +1361,7 @@ def create_decision_engine(
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("ADAPTIVE DECISION ENGINE - TEST")
+    print("ADAPTIVE DECISION ENGINE")
     print("=" * 70)
     
     print("\n--- Decision Levels ---")
@@ -1099,9 +1369,13 @@ if __name__ == "__main__":
     print("Level 2 (Days 5-15):  Outcome-Based - use best average F1")
     print("Level 3 (Days 15+):   Context-Aware - predict from graph dimensions")
     
-    print("\n--- Graph Dimensions Tracked ---")
+    print("\n--- Person Dimensions Tracked ---")
     dims = GraphDimensions()
     for field_name in dims.get_feature_vector().keys():
+        print(f"  • {field_name}")
+    
+    print("\n--- Organization Dimensions Tracked ---")
+    for field_name in dims.get_org_feature_vector().keys():
         print(f"  • {field_name}")
     
     print("\n--- Usage ---")
@@ -1112,9 +1386,11 @@ if __name__ == "__main__":
     print("  # Each day:")
     print("  decision = engine.decide()")
     print("  print(decision.algorithm)  # 'louvain' or 'wcc'")
-    print("  print(decision.level)      # 1, 2, or 3")
     print("  ")
-    print("  # After evaluation:")
+    print("  # After person evaluation:")
     print("  engine.record_outcome({'f1': 0.76, 'precision': 0.88, 'recall': 0.67})")
+    print("  ")
+    print("  # After org evaluation:")
+    print("  engine.record_org_outcome({'f1': 0.86, 'precision': 0.90, 'recall': 0.82})")
     
     print("\n" + "=" * 70)

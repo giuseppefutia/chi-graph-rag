@@ -232,7 +232,7 @@ class IntegratedExperimentConfig:
     neo4j_database: str = "synthetic"
     enable_wandb: bool = False
     person_similarity_threshold: float = 0.90
-    enable_cascading_resolution: bool = True   # Org→Person cascading employer groups
+    enable_cascading_resolution: bool = True   # Orgâ†’Person cascading employer groups
     enable_contract_signal: bool = True         # Contract co-occurrence for orgs
     decision_engine_mode: str = "rule"          # "rule", "gim", or "adaptive"
     
@@ -591,6 +591,14 @@ class IntegratedExperimentRunner:
                 org_result.orphan_ratio = quality.get('orphan_ratio', 0)
                 logging.info(f"  Organizations: F1={org_result.resolution_f1:.4f}, clusters={org_result.total_clusters}")
                 day_result.org_result = org_result
+                
+                # Feed org quality back to adaptive engine for joint tracking
+                if self.gim_adapter is not None and hasattr(self.gim_adapter, 'add_org_quality_observation'):
+                    self.gim_adapter.add_org_quality_observation({
+                        'precision': org_result.resolution_precision,
+                        'recall': org_result.resolution_recall,
+                        'f1': org_result.resolution_f1,
+                    })
             except Exception as e:
                 logging.error(f"Organization evaluation failed: {e}")
         
@@ -1168,6 +1176,23 @@ class IntegratedExperimentRunner:
                 print(f"  Total rebuilds: {summary.get('total_rebuilds', 0)}")
                 if hasattr(self.gim_adapter, 'correlations') and self.gim_adapter.correlations:
                     print(f"  Learned correlations: {len(self.gim_adapter.correlations.get('louvain', {}))} dimensions")
+                
+                # Org tracking summary
+                if summary.get('org_final_f1', 0) > 0:
+                    print(f"\n--- Organization Tracking (Unified Engine) ---")
+                    print(f"  Org final F1: {summary.get('org_final_f1', 0):.4f}")
+                    print(f"  Org avg F1 (last 5): {summary.get('org_avg_f1', 0):.4f}")
+                
+                # Show last day's org dimensions if available
+                dim_history = export.get('dimension_history', [])
+                if dim_history:
+                    last_dims = dim_history[-1]
+                    if last_dims.get('org_total_nodes', 0) > 0:
+                        print(f"  Org nodes: {last_dims.get('org_total_nodes', 0)}")
+                        print(f"  Org edges: {last_dims.get('org_total_edges', 0)}")
+                        print(f"  Org clusters: {last_dims.get('org_total_clusters', 0)}")
+                        print(f"  Org singleton ratio: {last_dims.get('org_singleton_ratio', 0):.1%}")
+                        print(f"  Org modularity: {last_dims.get('org_modularity', 0):.3f}")
             except Exception:
                 pass
         
@@ -1219,9 +1244,9 @@ def main():
     parser.add_argument('--experiment-name', default=None)
     parser.add_argument('--enable-wandb', action='store_true')
     parser.add_argument('--person-threshold', type=float, default=0.90,
-                        help='Person similarity threshold (Sørensen-Dice, default: 0.90)')
+                        help='Person similarity threshold (SÃ¸rensen-Dice, default: 0.90)')
     parser.add_argument('--no-cascading', action='store_true',
-                        help='Disable cascading org→person resolution')
+                        help='Disable cascading orgâ†’person resolution')
     parser.add_argument('--no-contract-signal', action='store_true',
                         help='Disable contract co-occurrence signal for orgs')
     parser.add_argument('--department-data', default=None,
