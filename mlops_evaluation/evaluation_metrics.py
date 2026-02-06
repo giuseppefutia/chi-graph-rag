@@ -362,7 +362,7 @@ class FullTextSearchEvaluator:
     - Quality: How much recall is lost by not checking all pairs?
     """
     
-    SIMILARITY_THRESHOLD = 0.695  # From people_cluster.py
+    SIMILARITY_THRESHOLD = 0.695  # Production threshold (from people_cluster.py). Not used in the experiment pipeline; the experiment runner uses --person-threshold (default 0.90).
     
     def __init__(self, records: List[Dict[str, Any]], ground_truth: Dict[str, Any]):
         """
@@ -386,7 +386,7 @@ class FullTextSearchEvaluator:
         """
         Evaluate brute-force pairwise comparison.
         
-        Computes similarity for ALL pairs - O(nÂ²) complexity.
+        Computes similarity for ALL pairs - O(n²) complexity.
         """
         start_time = time.time()
         
@@ -529,7 +529,7 @@ class FullTextSearchEvaluator:
     
     @staticmethod
     def _sorensen_dice(s1: str, s2: str) -> float:
-        """Compute SÃ¸rensen-Dice similarity."""
+        """Compute Sørensen-Dice similarity."""
         if not s1 or not s2:
             return 0.0
         

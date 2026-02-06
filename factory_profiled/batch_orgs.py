@@ -10,9 +10,9 @@ Data Model:
 
 Similarity Modes:
 - require_address_match=True (DEFAULT): Low threshold (0.3) + same address required
-  â†’ Higher precision, requires address data (aligned with orgs_cluster.py)
+  → Higher precision, requires address data (aligned with orgs_cluster.py)
 - require_address_match=False: Higher threshold (0.70), no address requirement
-  â†’ Works without address data, relies on name similarity alone
+  → Works without address data, relies on name similarity alone
 
 Usage:
     # Initial load (default: address matching enabled)
@@ -900,7 +900,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 self.entity_metrics["affected_people_count"] = affected
                 
                 if affected > 0:
-                    logging.warning(f"  âš ï¸  {affected:,} PersonRecords may need WORKS_FOR updates")
+                    logging.warning(f"  ⚠️  {affected:,} PersonRecords may need WORKS_FOR updates")
         
         # =====================================================================
         # FULL CLUSTERING HELPERS

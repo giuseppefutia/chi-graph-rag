@@ -232,9 +232,10 @@ class IntegratedExperimentConfig:
     neo4j_database: str = "synthetic"
     enable_wandb: bool = False
     person_similarity_threshold: float = 0.90
-    enable_cascading_resolution: bool = True   # Orgâ†’Person cascading employer groups
+    enable_cascading_resolution: bool = True   # Org→Person cascading employer groups
     enable_contract_signal: bool = True         # Contract co-occurrence for orgs
     decision_engine_mode: str = "rule"          # "rule", "gim", or "adaptive"
+    seed: Optional[int] = None                   # Random seed for reproducibility
     
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -352,7 +353,18 @@ class IntegratedExperimentRunner:
     
     def setup(self):
         """Initialize connections and components."""
+        import random
         from neo4j import GraphDatabase
+        
+        # Apply random seed for reproducibility
+        if self.config.seed is not None:
+            random.seed(self.config.seed)
+            try:
+                import numpy as np
+                np.random.seed(self.config.seed)
+            except ImportError:
+                pass
+            logging.info(f"Random seed set to {self.config.seed}")
         
         logging.info("Setting up experiment runner...")
         self.driver = GraphDatabase.driver(
@@ -390,7 +402,7 @@ class IntegratedExperimentRunner:
                         from .adaptive_decision_engine import AdaptiveDecisionEngine
                     except ImportError:
                         from adaptive_decision_engine import AdaptiveDecisionEngine
-                    self.gim_adapter = AdaptiveDecisionEngine(self.driver, self.config.neo4j_database)
+                    self.gim_adapter = AdaptiveDecisionEngine(self.driver, self.config.neo4j_database, seed=self.config.seed)
                     self.decision_engine = None  # Not using rule-based engine
                     logging.info("Adaptive DecisionEngine initialized (graph-contextual)")
                 elif self.config.decision_engine_mode == 'gim':
@@ -592,7 +604,7 @@ class IntegratedExperimentRunner:
                 logging.info(f"  Organizations: F1={org_result.resolution_f1:.4f}, clusters={org_result.total_clusters}")
                 day_result.org_result = org_result
                 
-                # Feed org quality back to adaptive engine for joint tracking
+                # Feed org quality back to adaptive engine for joint tracking (NEW)
                 if self.gim_adapter is not None and hasattr(self.gim_adapter, 'add_org_quality_observation'):
                     self.gim_adapter.add_org_quality_observation({
                         'precision': org_result.resolution_precision,
@@ -1177,7 +1189,7 @@ class IntegratedExperimentRunner:
                 if hasattr(self.gim_adapter, 'correlations') and self.gim_adapter.correlations:
                     print(f"  Learned correlations: {len(self.gim_adapter.correlations.get('louvain', {}))} dimensions")
                 
-                # Org tracking summary
+                # Org tracking summary (NEW — unified engine v3.0)
                 if summary.get('org_final_f1', 0) > 0:
                     print(f"\n--- Organization Tracking (Unified Engine) ---")
                     print(f"  Org final F1: {summary.get('org_final_f1', 0):.4f}")
@@ -1244,9 +1256,9 @@ def main():
     parser.add_argument('--experiment-name', default=None)
     parser.add_argument('--enable-wandb', action='store_true')
     parser.add_argument('--person-threshold', type=float, default=0.90,
-                        help='Person similarity threshold (SÃ¸rensen-Dice, default: 0.90)')
+                        help='Person similarity threshold (Sørensen-Dice, default: 0.90)')
     parser.add_argument('--no-cascading', action='store_true',
-                        help='Disable cascading orgâ†’person resolution')
+                        help='Disable cascading org→person resolution')
     parser.add_argument('--no-contract-signal', action='store_true',
                         help='Disable contract co-occurrence signal for orgs')
     parser.add_argument('--department-data', default=None,
@@ -1260,6 +1272,8 @@ def main():
     # Decision engine mode: rule, gim, or adaptive
     parser.add_argument('--decision-engine', choices=['rule', 'gim', 'adaptive'], default='rule',
                         help='Decision engine: rule (threshold), gim (impact), or adaptive (learning)')
+    parser.add_argument('--seed', type=int, default=None,
+                        help='Random seed for reproducibility')
     args = parser.parse_args()
     
     experiment_name = args.experiment_name or f"integrated_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
@@ -1290,6 +1304,7 @@ def main():
         contract_records_data_path=args.contract_records_data,
         person_dept_assignments_path=args.person_dept_data,
         decision_engine_mode=args.decision_engine,
+        seed=args.seed,
     )
     runner = IntegratedExperimentRunner(config)
     report = runner.run()

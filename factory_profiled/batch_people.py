@@ -43,8 +43,8 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             super().__init__()
             self.backend = backend
             self.batch_size = 1000
-            self.similarity_threshold = 0.695
-            self.same_employer_threshold = 0.60  # Lower threshold when employer confirms match
+            self.similarity_threshold = None  # REQUIRED: must be set before use (e.g. 0.90 for evaluation, 0.695 for production)
+            self.same_employer_threshold = 0.60  # Lower threshold when employer confirms match (hardcoded, not varied in experiments)
             self.use_louvain = True
             self.enable_cascading_resolution = True  # Can be toggled off for ablation
             
@@ -64,6 +64,15 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                 "clusters_created": 0,
                 "singleton_clusters": 0,
             })
+        
+        def _validate_threshold(self):
+            """Ensure similarity_threshold has been explicitly set before use."""
+            if self.similarity_threshold is None:
+                raise ValueError(
+                    "similarity_threshold must be set before running similarity queries. "
+                    "Set it explicitly (e.g. importer.similarity_threshold = 0.90) or pass it "
+                    "through the experiment runner via --person-threshold."
+                )
         
         # =====================================================================
         # CSV READING - UPDATED WITH batch_day SUPPORT
@@ -406,6 +415,7 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             - Null employer: higher name similarity threshold (name-only)
             - Different employer: not affected (employer disambiguates)
             """
+            self._validate_threshold()
             direct_query = """
             MATCH (new:NewRecord)
             WHERE new.fullName IS NOT NULL AND new.fullName <> ''
@@ -490,6 +500,7 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             - Null employer + name similarity > threshold: create edge (name-only)
             - Different employer: no edge (employer disambiguates)
             """
+            self._validate_threshold()
             with self._driver.session(database=self._database) as session:
                 session.run("MATCH (pr:AffectedPersonRecord)-[r:IS_SIMILAR_TO]-() DELETE r")
                 
@@ -650,6 +661,7 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             - Null employer + name similarity > threshold: create edge
             - Different employer: no edge
             """
+            self._validate_threshold()
             with self._driver.session(database=self._database) as session:
                 result = session.run("""
                     MATCH (p:PersonRecord)

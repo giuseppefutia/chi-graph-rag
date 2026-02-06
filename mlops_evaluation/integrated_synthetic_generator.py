@@ -5,24 +5,24 @@ Generates synthetic data for ALL entity types with realistic cross-entity
 relationships based on statistics from the real Knowledge Graph (graph_diagnostics.py).
 
 Entity types generated:
-1. Departments      â€” for blocking signal in person resolution
-2. Organizations    â€” from licenses + contracts patterns
-3. Contracts        â€” ContractRecords for organization validation signal
-4. People           â€” from owners + employees patterns
+1. Departments      — for blocking signal in person resolution
+2. Organizations    — from licenses + contracts patterns
+3. Contracts        — ContractRecords for organization validation signal
+4. People           — from owners + employees patterns
 5. Cross-entity links:
-   - Person â†’ Organization   (via employerId)
-   - Person â†’ Department     (WORKS_FOR_DEPARTMENT, blocking signal)
-   - Contract â†’ Organization (HAS_VENDOR, validation signal)
-   - Contract â†’ Department   (ASSIGNS_CONTRACT)
+   - Person → Organization   (via employerId)
+   - Person → Department     (WORKS_FOR_DEPARTMENT, blocking signal)
+   - Contract → Organization (HAS_VENDOR, validation signal)
+   - Contract → Department   (ASSIGNS_CONTRACT)
 
 Production Data Model Alignment:
-    PersonRecord â”€[:WORKS_FOR_DEPARTMENT]â†’ Department
-    ContractRecord â”€[:INCLUDED_IN_CONTRACT]â†’ Contract
-    ContractRecord â”€[:HAS_VENDOR]â†’ Organization
-    Department â”€[:ASSIGNS_CONTRACT]â†’ Contract
+    PersonRecord -[:WORKS_FOR_DEPARTMENT]→ Department
+    ContractRecord -[:INCLUDED_IN_CONTRACT]→ Contract
+    ContractRecord -[:HAS_VENDOR]→ Organization
+    Department -[:ASSIGNS_CONTRACT]→ Contract
 
 Generation order (dependency chain):
-    Departments â†’ Organizations â†’ Contracts â†’ People â†’ Assignments â†’ Batch Days â†’ Edges
+    Departments → Organizations → Contracts → People → Assignments → Batch Days → Edges
 
 Usage:
     from integrated_synthetic_generator import IntegratedSyntheticGenerator
@@ -190,7 +190,7 @@ class PersonDepartmentAssignment:
 
 def sorensen_dice_similarity(s1: str, s2: str) -> float:
     """
-    Compute SÃ¸rensen-Dice coefficient between two strings using bigrams.
+    Compute Sørensen-Dice coefficient between two strings using bigrams.
     Matches the similarity function used in people_cluster.py.
     """
     if not s1 or not s2:
@@ -636,7 +636,7 @@ class IntegratedSyntheticGenerator:
     - Expected similarity edges       (for evaluation)
     
     Extended features are activated by passing num_departments / num_contracts 
-    to generate(). When omitted, only base entities are created â€” fully 
+    to generate(). When omitted, only base entities are created — fully 
     backward-compatible with existing pipeline.
     """
     
@@ -1479,7 +1479,7 @@ class IntegratedSyntheticGenerator:
         # Resolution signals summary
         self._export_resolution_signals(os.path.join(output_dir, 'resolution_signals.json'))
         
-        logging.info(f"\nâœ… All data exported to {output_dir}")
+        logging.info(f"\n✅ All data exported to {output_dir}")
     
     def _export_org_records(self, filepath: str):
         """Export organization records to CSV."""
@@ -1681,7 +1681,13 @@ class IntegratedSyntheticGenerator:
         """Export resolution signals summary."""
         signals = {
             'person_resolution': {
-                'primary': {'name': 'name_similarity', 'threshold': 0.695},
+                'primary': {
+                    'name': 'name_similarity',
+                    'threshold': 'runtime parameter (--person-threshold)',
+                    'production_default': 0.695,
+                    'evaluation_optimal': 0.90,
+                    'same_employer_threshold': 0.60,
+                },
                 'blocking': {'name': 'department_blocking', 'assignments': len(self.person_dept_assignments)},
             },
             'organization_resolution': {

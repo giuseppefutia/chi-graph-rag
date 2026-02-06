@@ -468,11 +468,64 @@ The engine predicts which algorithm will perform better based on the current gra
 
 These dimensions are extracted from Neo4j via Cypher queries against the Person subgraph. Each dimension captures a structural property that relates to algorithm behavior — modularity indicates whether community structure exists for Louvain to exploit, while singleton ratio indicates whether WCC's greedy merging will over-segment.
 
-**Prediction mechanism**: For each algorithm, the engine computes a predicted F1 by blending the empirical average (from Level 2) with a correlation-weighted dimension score. The blending weight increases with the number of meaningful correlations (|ρ| > 0.1), so the engine relies more on empirical performance when correlations are weak and more on dimensional prediction when correlations are strong.
+#### How Graph Dimensions Flow Through Each Level
 
-**Rebuild detection**: The engine checks six conditions for rebuild necessity: quality trend declining (slope < −0.03/day), modularity collapse (< 0.15), rapid modularity decline (Δ < −0.1), high cluster churn (> 20%), giant component growth (> 50%), and historical rebuild effectiveness. A severity score ≥ 3 triggers rebuild. Historical rebuild outcomes are tracked to avoid repeating ineffective rebuilds.
+Graph dimensions are captured every day by the `DimensionTracker`, which queries the live Neo4j graph and stores a `GraphDimensions` snapshot. However, their role changes at each level:
 
-A 5% exploration rate at Level 3 periodically tests the non-preferred algorithm to validate predictions and detect environmental changes.
+**Level 1 (Exploration)**: Dimensions are captured and stored alongside the algorithm choice and resulting F1 as `(dimensions, algorithm, f1)` triples. They do not influence the decision — the engine follows a fixed alternation pattern (L, L, W, L, L). The purpose is to build a paired dataset that Level 3 will use for correlation analysis.
+
+**Level 2 (Outcome-Based)**: Dimensions continue to be captured and paired with outcomes, but the decision is based purely on the empirical scoring function `score = mean(recent_F1) − 0.3 × stdev(recent_F1)`. This level requires no dimensional awareness because it has enough direct performance observations to rank algorithms. However, each day's `(dimensions, algorithm, f1)` triple is still appended to the history, enriching the dataset for Level 3.
+
+**Level 3 (Context-Aware)**: Dimensions become the primary decision signal. The engine uses them in three steps:
+
+**Step 1 — Correlation learning** (`_update_correlations`): The engine computes Pearson correlation between each dimension and F1 for each algorithm, using all accumulated `(dimensions, algorithm, f1)` triples where the algorithm was used at least 5 times. This produces a correlation matrix:
+
+```
+correlations = {
+    'louvain': {'modularity': -0.89, 'singleton_ratio': +0.29, 'cross_cluster_edge_ratio': +0.89, ...},
+    'wcc':     {'modularity': -0.76, 'singleton_ratio': -0.997, 'cross_cluster_edge_ratio': +0.76, ...}
+}
+```
+
+**Step 2 — F1 prediction** (`_predict_f1`): For each algorithm, the engine computes a blended prediction that combines the Level 2 empirical average with a correlation-weighted dimension score:
+
+```
+dimension_score = Σ (dim_value × corr) / Σ |corr|
+                  for all dimensions where |corr| > 0.1
+
+blend_weight = min(0.5, num_meaningful_correlations × 0.1)
+
+predicted_f1 = (1 − blend_weight) × empirical_avg + blend_weight × dimension_score
+```
+
+The blend weight design is deliberately conservative: with only 1–2 meaningful correlations, the engine gives dimensional prediction just 10–20% of the weight. With 5+ meaningful correlations (the maximum blend weight of 0.5), it approaches an even split between empirical and predicted. The empirical average always retains at least 50% influence, preventing the engine from making extreme predictions based on correlations alone.
+
+**Step 3 — Algorithm selection**: The algorithm with the higher predicted F1 is selected. Confidence scales with the prediction gap: `confidence = min(0.9, 0.6 + |louvain_pred − wcc_pred|)`.
+
+#### Self-Correction Through Continued Exploration
+
+A 5% exploration rate at Level 3 periodically forces the engine to test the *non-preferred* algorithm. This is not random noise — it serves two purposes:
+
+1. **Prediction validation**: When the engine predicts Louvain is better (days 15+), the 5% exploration occasionally runs WCC. The resulting F1 confirms or refutes the prediction, updating the correlation dataset. In the observed 30-day run, this triggered WCC re-exploration on days 15–18.
+
+2. **Self-correction**: On days 15–18, the engine ran WCC based on dimensional predictions and observed it underperforming. By day 19, it had accumulated fresh WCC outcomes that confirmed the singleton_ratio correlation (ρ = −0.997), and switched back to Louvain with 90% confidence — the highest observed in the run. Without continued exploration, the engine could not distinguish between "WCC is genuinely bad" and "WCC was bad during exploration but the graph has changed."
+
+This self-correction loop is what makes the adaptive engine genuinely adaptive rather than a one-time learner: it continuously tests its own beliefs against the evolving graph.
+
+#### Rebuild Detection
+
+The engine checks six conditions for rebuild necessity, each of which leverages graph dimensions:
+
+| Condition | Dimension Used | Threshold |
+|---|---|---|
+| Quality trend declining | F1 history (slope) | slope < −0.03 per day |
+| Modularity collapse | `modularity` | < 0.15 |
+| Rapid modularity decline | `modularity_delta` | Δ < −0.1 |
+| High cluster churn | `cluster_churn_rate` | > 20% |
+| Giant component growth | `giant_component_ratio` | > 50% |
+| Historical rebuild ineffectiveness | Rebuild outcome history | Previous rebuild did not improve F1 |
+
+Each triggered condition adds 1 to a severity score. A severity score ≥ 3 triggers a full rebuild. Historical rebuild outcomes are tracked to avoid repeating ineffective rebuilds — if the last rebuild did not improve F1, the engine suppresses rebuild recommendations even when structural indicators suggest one.
 
 ---
 
@@ -576,6 +629,8 @@ Combining the adaptive engine with all graph signals at the optimal 0.90 thresho
 | WORKS_FOR_ORG links | 138,211 |
 
 The contract co-occurrence signal provides an additional +1.21 pp F1 improvement on top of the adaptive engine at threshold 0.90 (0.7561 → 0.7682). This is a meaningful gain given that the entire threshold sweep spans only 2.3 F1 points.
+
+**Note on Person F1 variation**: The Person F1 reported here (0.7682, Run #16 in Appendix B) differs from the Section 6.2 adaptive engine result (76.57%, Run #7) by 1.25 pp. This difference reflects both the contract co-occurrence signal contribution and run-to-run variation caused by the adaptive engine's exploration phase (days 15–18), which uses random algorithm selection. Organization F1 (0.8623) is identical across runs because the organization pipeline has no randomness. Using the `--seed` flag reduces but does not fully eliminate this variation, as Neo4j's Louvain algorithm has its own internal randomization.
 
 ---
 
@@ -732,7 +787,12 @@ mlops_evaluation/
 ├── graph_impact_analyzer.py          # Graph impact analysis
 ├── metrics_store.py                  # Metrics persistence
 ├── batch_people.py                   # PersonRecord import and resolution
-└── batch_orgs.py                     # Organization import and resolution
+├── batch_orgs.py                     # Organization import and resolution
+├── base.py                           # Shared profiler dataclasses and utilities
+├── entity_tracking.py                # Entity-specific metric tracking mixin
+├── pipeline_profiler.py              # Unified CPU/memory/Neo4j profiler orchestrator
+├── system_profiler.py                # CPU, memory, and I/O tracking (psutil)
+└── neo4j_profiler.py                 # Neo4j heap and page cache tracking
 ```
 
 #### C.1 Module CLI Reference
@@ -803,7 +863,7 @@ python mlops_evaluation/evaluation_metrics.py \
     --predicted .../predicted_clusters.json
 ```
 
-The remaining modules (`adaptive_decision_engine.py`, `update_decision_engine.py`, `gim_decision_adapter.py`, `graph_impact_analyzer.py`, `metrics_store.py`, `batch_people.py`, `batch_orgs.py`) are library modules invoked programmatically by `experiment_runner_integrated.py`. They do not have standalone CLI interfaces.
+The remaining modules (`adaptive_decision_engine.py`, `update_decision_engine.py`, `gim_decision_adapter.py`, `graph_impact_analyzer.py`, `metrics_store.py`, `batch_people.py`, `batch_orgs.py`) are library modules invoked programmatically by `experiment_runner_integrated.py`. The profiler modules (`base.py`, `entity_tracking.py`, `pipeline_profiler.py`, `system_profiler.py`, `neo4j_profiler.py`) provide runtime instrumentation for CPU, memory, I/O, and Neo4j heap tracking. None of these have standalone CLI interfaces.
 
 ---
 
@@ -816,7 +876,6 @@ The remaining modules (`adaptive_decision_engine.py`, `update_decision_engine.py
 | `--clustering` | `louvain` | Clustering algorithm: `louvain`, `wcc`, or `adaptive` |
 | `--num-days` | `30` | Number of incremental update days to simulate |
 | `--person-threshold` | `0.90` | Sørensen-Dice threshold for person similarity edge creation |
-| `--same-employer-threshold` | `0.60` | Lower threshold when same employer is confirmed via cascading |
 | `--decision-engine` | `rule` | Decision engine mode: `rule`, `gim`, or `adaptive` |
 | `--strategy` | `incremental` | Update strategy: `incremental`, `full_rebuild`, or `adaptive` |
 | `--no-cascading` | OFF | Disables cascading resolution; raw `employerId` used for matching |
@@ -824,6 +883,8 @@ The remaining modules (`adaptive_decision_engine.py`, `update_decision_engine.py
 | `--clear` | OFF | Clear the Neo4j database before running |
 | `--seed` | None | Random seed for reproducibility |
 | `--experiment-name` | None | Label for the experiment in output reports |
+
+Note: The same-employer threshold (0.60) is hardcoded in `batch_people.py` and was not varied in any experiment. It applies when cascading resolution confirms two person records share the same resolved employer (see Section 4.1).
 
 #### D.2 Data Input Flags
 
@@ -952,6 +1013,10 @@ python -m mlops_evaluation.experiment_runner_integrated \
     --org-data $DATA/synthetic_org_records.csv \
     --person-ground-truth $DATA/person_ground_truth.json \
     --org-ground-truth $DATA/org_ground_truth.json \
+    --department-data $DATA/synthetic_departments.csv \
+    --contract-data $DATA/synthetic_contracts.csv \
+    --contract-records-data $DATA/synthetic_contract_records.csv \
+    --person-dept-data $DATA/person_department_assignments.csv \
     --output-dir results/engine_rule \
     --password <password> --database synthetic \
     --num-days 30 --clear \
@@ -964,6 +1029,10 @@ python -m mlops_evaluation.experiment_runner_integrated \
     --org-data $DATA/synthetic_org_records.csv \
     --person-ground-truth $DATA/person_ground_truth.json \
     --org-ground-truth $DATA/org_ground_truth.json \
+    --department-data $DATA/synthetic_departments.csv \
+    --contract-data $DATA/synthetic_contracts.csv \
+    --contract-records-data $DATA/synthetic_contract_records.csv \
+    --person-dept-data $DATA/person_department_assignments.csv \
     --output-dir results/engine_gim \
     --password <password> --database synthetic \
     --num-days 30 --clear \
@@ -976,6 +1045,10 @@ python -m mlops_evaluation.experiment_runner_integrated \
     --org-data $DATA/synthetic_org_records.csv \
     --person-ground-truth $DATA/person_ground_truth.json \
     --org-ground-truth $DATA/org_ground_truth.json \
+    --department-data $DATA/synthetic_departments.csv \
+    --contract-data $DATA/synthetic_contracts.csv \
+    --contract-records-data $DATA/synthetic_contract_records.csv \
+    --person-dept-data $DATA/person_department_assignments.csv \
     --output-dir results/engine_adaptive \
     --password <password> --database synthetic \
     --num-days 30 --clear \

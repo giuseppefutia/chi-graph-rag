@@ -5,9 +5,13 @@ A unified decision engine with progressive sophistication that learns from
 both outcomes and graph structure to make evidence-based decisions.
 
 Architecture:
-    Level 1 (Days 0-5):   Exploration - alternate algorithms to gather data
-    Level 2 (Days 5-15):  Outcome-Based - use algorithm with best average F1
+    Level 1 (Days 0-4):   Exploration - alternate algorithms to gather data
+    Level 2 (Days 5-14):  Outcome-Based - use algorithm with best average F1
     Level 3 (Days 15+):   Context-Aware - predict best algorithm from graph dimensions
+
+Note on day numbering: day_count is incremented at the start of decide(),
+so the first call runs as day_count=1. EXPLORATION_DAYS=5 means
+day_count <= 5 covers 5 calls (experiment days 0-4).
 
 Key Features:
     1. Tracks actual algorithm performance (not hardcoded assumptions)
@@ -73,7 +77,7 @@ class GraphDimensions:
     2. Detect when rebuild is needed
     3. Explain decisions in terms of measurable properties
     
-    Person dimensions (primary — used for algorithm prediction):
+    Person dimensions (primary used for algorithm prediction):
         modularity, edge_weight_mean/std, cross_cluster_edge_ratio,
         singleton_ratio, avg_cluster_size, giant_component_ratio,
         edge_density, total_nodes/edges/clusters
@@ -294,7 +298,7 @@ class DimensionTracker:
             
             dims.cluster_churn_rate = self._compute_person_cluster_churn()
             
-            # ===== ORGANIZATION SUBGRAPH (NEW) =====
+            # ===== ORGANIZATION SUBGRAPH =====
             dims.org_total_nodes, dims.org_total_edges = self._query_org_graph_size()
             dims.org_total_clusters, dims.org_avg_cluster_size, dims.org_singleton_ratio = self._query_org_cluster_stats()
             dims.org_edge_weight_mean, dims.org_edge_weight_std = self._query_org_edge_weights()
@@ -469,7 +473,7 @@ class DimensionTracker:
         return 0.0
     
     # =========================================================================
-    # ORGANIZATION SUBGRAPH QUERIES
+    # ORGANIZATION SUBGRAPH QUERIES (NEW)
     # =========================================================================
     
     def _query_org_graph_size(self) -> Tuple[int, int]:
@@ -641,16 +645,20 @@ class AdaptiveDecisionEngine:
     EXPLORATION_RATE_L2 = 0.10  # 10% exploration at Level 2
     EXPLORATION_RATE_L3 = 0.05  # 5% exploration at Level 3
     
-    def __init__(self, driver, database: str = "neo4j"):
+    def __init__(self, driver, database: str = "neo4j", seed: int = None):
         """
         Initialize adaptive decision engine.
         
         Args:
             driver: Neo4j driver instance
             database: Database name
+            seed: Random seed for reproducible exploration decisions
         """
         self.driver = driver
         self.database = database
+        
+        # Dedicated RNG for exploration decisions (isolated from global random state)
+        self._rng = random.Random(seed)
         
         # Day counter
         self.day_count = 0
@@ -838,7 +846,7 @@ class AdaptiveDecisionEngine:
     
     def add_org_quality_observation(self, quality: Dict[str, float]):
         """
-        Compatibility interface ORGANIZATION quality observation.
+        Add ORGANIZATION quality observation.
         
         Called by experiment runner after org evaluation each day.
         """
@@ -921,8 +929,8 @@ class AdaptiveDecisionEngine:
         louvain_score = louvain_avg - 0.3 * louvain_std
         wcc_score = wcc_avg - 0.3 * wcc_std
         
-        # Periodic exploration
-        if random.random() < self.EXPLORATION_RATE_L2:
+        # Periodic exploration (uses dedicated RNG for reproducibility)
+        if self._rng.random() < self.EXPLORATION_RATE_L2:
             algorithm = 'wcc' if louvain_score > wcc_score else 'louvain'
             return AdaptiveDecisionResult(
                 action=UpdateAction.INCREMENTAL,
@@ -973,8 +981,8 @@ class AdaptiveDecisionEngine:
         # Get explanation
         key_dims = self._explain_dimensions(dims)
         
-        # Periodic exploration (less frequent at Level 3)
-        if random.random() < self.EXPLORATION_RATE_L3:
+        # Periodic exploration — less frequent at Level 3 (uses dedicated RNG)
+        if self._rng.random() < self.EXPLORATION_RATE_L3:
             algorithm = 'wcc' if louvain_pred > wcc_pred else 'louvain'
             return AdaptiveDecisionResult(
                 action=UpdateAction.INCREMENTAL,
@@ -1072,6 +1080,13 @@ class AdaptiveDecisionEngine:
                 try:
                     dim_values = [getattr(d, dim_name, 0) for d, _ in obs]
                     f1_values = [f1 for _, f1 in obs]
+                    
+                    # Detect constant dimensions (zero variance → Pearson undefined → returns 0.0)
+                    if len(set(dim_values)) <= 1:
+                        logging.debug(
+                            f"Dimension '{dim_name}' is constant ({dim_values[0]:.4f}) for {algo} "
+                            f"across {len(obs)} observations — correlation is undefined, treating as 0.0"
+                        )
                     
                     corr = self._pearson(dim_values, f1_values)
                     self.correlations[algo][dim_name] = corr
@@ -1315,7 +1330,7 @@ class AdaptiveDecisionEngine:
         self.last_dimensions = None
         self.last_action = None
         
-        logging.info("AdaptiveDecisionEngine: Reset for new experiment")
+        logging.info("AdaptiveDecisionEngine state reset.")
 
 
 # =============================================================================
@@ -1341,7 +1356,7 @@ def create_decision_engine(
         Decision engine instance
     """
     if mode == 'adaptive':
-        logging.info("Creating Adaptive decision engine")
+        logging.info("Creating Adaptive decision engine v3.0 — unified Person+Org")
         return AdaptiveDecisionEngine(driver, database)
     elif mode == 'gim':
         logging.info("Creating GIM decision engine")
@@ -1361,7 +1376,7 @@ def create_decision_engine(
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("ADAPTIVE DECISION ENGINE")
+    print("ADAPTIVE DECISION ENGINE — UNIFIED (Person + Org)")
     print("=" * 70)
     
     print("\n--- Decision Levels ---")
