@@ -7,11 +7,11 @@ Orchestrates batch_people.py and batch_orgs.py, plus imports:
 - Person-Department relationships
 
 Production Data Model Alignment:
-    ContractRecord -[:INCLUDED_IN_CONTRACT]→ Contract
-    ContractRecord -[:HAS_VENDOR]→ Organization
-    Department -[:ASSIGNS_CONTRACT]→ Contract
-    PersonRecord -[:WORKS_FOR_DEPARTMENT]→ Department
-    Person -[:WORKS_FOR_ORG]→ Organization
+    ContractRecord -[:INCLUDED_IN_CONTRACT]â†’ Contract
+    ContractRecord -[:HAS_VENDOR]â†’ Organization
+    Department -[:ASSIGNS_CONTRACT]â†’ Contract
+    PersonRecord -[:WORKS_FOR_DEPARTMENT]â†’ Department
+    Person -[:WORKS_FOR_ORG]â†’ Organization
 
 Usage:
     from mlops_evaluation.synthetic_importer import create_standalone_importer
@@ -454,7 +454,8 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             self,
             person_file: str,
             org_file: Optional[str] = None,
-            batch_day: Optional[int] = None
+            batch_day: Optional[int] = None,
+            mode_override: Optional[str] = None
         ) -> Dict[str, int]:
             """
             Import integrated synthetic data using batch importers.
@@ -463,12 +464,17 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                 person_file: Path to person records CSV
                 org_file: Path to org records CSV (optional)
                 batch_day: Day to import (None for all, 0 for initial, N for incremental)
+                mode_override: If set, overrides automatic mode detection.
+                    Valid values: "initial", "incremental", "rebuild"
             
             Returns:
                 Aggregated import statistics
             """
-            # Determine mode based on batch_day
-            mode = "initial" if batch_day == 0 or batch_day is None else "incremental"
+            # Determine mode based on batch_day, with optional override
+            if mode_override:
+                mode = mode_override
+            else:
+                mode = "initial" if batch_day == 0 or batch_day is None else "incremental"
             day_str = "ALL" if batch_day is None else str(batch_day)
             
             logging.info(f"\n{'=' * 60}")
@@ -553,7 +559,8 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             contract_file: Optional[str] = None,
             contract_records_file: Optional[str] = None,
             person_dept_file: Optional[str] = None,
-            batch_day: Optional[int] = None
+            batch_day: Optional[int] = None,
+            mode_override: Optional[str] = None
         ) -> Dict[str, int]:
             """
             Import extended synthetic data including departments and contracts.
@@ -575,11 +582,16 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                 contract_records_file: Path to contract records CSV
                 person_dept_file: Path to person-department assignments CSV
                 batch_day: Day to import
+                mode_override: If set, overrides automatic mode detection.
+                    Valid values: "initial", "incremental", "rebuild"
             
             Returns:
                 Aggregated import statistics
             """
-            mode = "initial" if batch_day == 0 or batch_day is None else "incremental"
+            if mode_override:
+                mode = mode_override
+            else:
+                mode = "initial" if batch_day == 0 or batch_day is None else "incremental"
             day_str = "ALL" if batch_day is None else str(batch_day)
             
             logging.info(f"\n{'=' * 70}")

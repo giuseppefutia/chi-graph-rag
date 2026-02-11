@@ -232,7 +232,7 @@ class IntegratedExperimentConfig:
     neo4j_database: str = "synthetic"
     enable_wandb: bool = False
     person_similarity_threshold: float = 0.90
-    enable_cascading_resolution: bool = True   # Org→Person cascading employer groups
+    enable_cascading_resolution: bool = True   # Orgâ†’Person cascading employer groups
     enable_contract_signal: bool = True         # Contract co-occurrence for orgs
     decision_engine_mode: str = "rule"          # "rule", "gim", or "adaptive"
     seed: Optional[int] = None                   # Random seed for reproducibility
@@ -563,6 +563,12 @@ class IntegratedExperimentRunner:
         day_result.decision_level = decision.get('level', 0)  # For adaptive engine
         day_result.gim_metrics = decision.get('gim_metrics', {})
         
+        # Determine import mode: rebuild if decision engine requests it
+        import_mode_override = None
+        if day_result.update_decision == 'full_rebuild' and day > 0:
+            import_mode_override = 'rebuild'
+            logging.info(f"  >>> FULL REBUILD requested — will re-cluster entire graph")
+        
         logging.info(f"\n--- Importing Data (Day {day}) ---")
         try:
             # Use extended import when contract data is available
@@ -574,11 +580,13 @@ class IntegratedExperimentRunner:
                     contract_file=self.config.contract_data_path,
                     contract_records_file=self.config.contract_records_data_path,
                     person_dept_file=self.config.person_dept_assignments_path,
-                    batch_day=day
+                    batch_day=day,
+                    mode_override=import_mode_override
                 )
             else:
                 stats = self.importer.import_integrated_data(
-                    person_file=person_path, org_file=org_path, batch_day=day
+                    person_file=person_path, org_file=org_path, batch_day=day,
+                    mode_override=import_mode_override
                 )
             logging.info(f"  Imported: {stats.get('person_records_imported', 0)} persons, {stats.get('org_records_imported', 0)} orgs")
         except Exception as e:
@@ -1189,7 +1197,7 @@ class IntegratedExperimentRunner:
                 if hasattr(self.gim_adapter, 'correlations') and self.gim_adapter.correlations:
                     print(f"  Learned correlations: {len(self.gim_adapter.correlations.get('louvain', {}))} dimensions")
                 
-                # Org tracking summary (NEW — unified engine v3.0)
+                # Org tracking summary (NEW â€” unified engine v3.0)
                 if summary.get('org_final_f1', 0) > 0:
                     print(f"\n--- Organization Tracking (Unified Engine) ---")
                     print(f"  Org final F1: {summary.get('org_final_f1', 0):.4f}")
@@ -1256,9 +1264,9 @@ def main():
     parser.add_argument('--experiment-name', default=None)
     parser.add_argument('--enable-wandb', action='store_true')
     parser.add_argument('--person-threshold', type=float, default=0.90,
-                        help='Person similarity threshold (Sørensen-Dice, default: 0.90)')
+                        help='Person similarity threshold (SÃ¸rensen-Dice, default: 0.90)')
     parser.add_argument('--no-cascading', action='store_true',
-                        help='Disable cascading org→person resolution')
+                        help='Disable cascading orgâ†’person resolution')
     parser.add_argument('--no-contract-signal', action='store_true',
                         help='Disable contract co-occurrence signal for orgs')
     parser.add_argument('--department-data', default=None,

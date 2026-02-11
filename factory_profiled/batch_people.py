@@ -150,13 +150,13 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                 self._track_step_end(success=False, error=str(e))
                 raise
             
-            # Step 2.5: Cascading resolution — resolve employer groups via OrganizationGroup
+            # Step 2.5: Cascading resolution â€” resolve employer groups via OrganizationGroup
             # Without cascading: raw employerId (org record IDs) used directly in similarity.
             #   Records of same person at same true org may have DIFFERENT org record IDs
-            #   → treated as different employers → blocking → lower recall.
+            #   â†’ treated as different employers â†’ blocking â†’ lower recall.
             # With cascading: employerId resolved to OrganizationGroup clusterId.
-            #   Org resolution discovers same-org records → same resolvedEmployerGroup
-            #   → same-employer bonus threshold → higher recall.
+            #   Org resolution discovers same-org records â†’ same resolvedEmployerGroup
+            #   â†’ same-employer bonus threshold â†’ higher recall.
             if self.enable_cascading_resolution:
                 try:
                     self.resolve_employer_groups()
@@ -358,6 +358,131 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                 raise
             
             self._finalize_profiling()
+        
+        # =====================================================================
+        # FULL REBUILD (Decision engine triggered)
+        # =====================================================================
+        
+        def import_rebuild(self, filepath: str, source: str = "OWNERS", batch_day=None):
+            """
+            Full rebuild: import new day's records, then re-cluster entire graph.
+            
+            Unlike incremental (which only re-clusters affected records),
+            rebuild deletes ALL existing clusters and similarity edges,
+            then recomputes from scratch over all accumulated records.
+            
+            This is triggered when the decision engine determines graph
+            quality has degraded beyond recovery by incremental updates.
+            """
+            day_info = f" (Day {batch_day})" if batch_day is not None else ""
+            logging.info("=" * 70)
+            logging.info(f"FULL REBUILD - {source}{day_info}")
+            logging.info("=" * 70)
+            
+            # Step 1: Import new records for this day
+            self._track_step_start("person_import_records")
+            try:
+                new_count = self._import_new_records(filepath, source, batch_day=batch_day)
+                self.entity_metrics["new_records_imported"] = new_count
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 2: Cascading resolution (needs current org groups)
+            if self.enable_cascading_resolution:
+                try:
+                    self.resolve_employer_groups()
+                except Exception as e:
+                    logging.warning(f"Cascading employer group resolution skipped: {e}")
+            
+            # Step 3: Delete existing clusters, relationships, and similarity edges
+            self._track_step_start("person_rebuild_cleanup")
+            try:
+                self._rebuild_cleanup()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 4: Re-create ALL similarity edges from scratch
+            self._track_step_start("person_create_similarity")
+            try:
+                self._create_all_similarity()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 5: Re-run FULL clustering on entire graph
+            self._track_step_start("person_run_clustering")
+            try:
+                self._run_full_clustering()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 6: Re-create ALL Person cluster entities
+            self._track_step_start("person_create_clusters")
+            try:
+                self._create_person_clusters()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            self._finalize_profiling()
+        
+        def _rebuild_cleanup(self):
+            """
+            Delete existing clusters, cluster relationships, and similarity edges.
+            
+            After cleanup, only bare PersonRecord nodes remain with their
+            properties intact. All graph structure is removed for rebuild.
+            """
+            with self._driver.session(database=self._database) as session:
+                # Delete cluster assignments (PersonRecord -> Person)
+                r1 = session.run("""
+                    MATCH (pr:PersonRecord)-[r:RECORD_RESOLVED_TO]->(p:Person)
+                    DELETE r
+                    RETURN count(r) as deleted
+                """).single()
+                logging.info(f"  Deleted {r1['deleted']:,} RECORD_RESOLVED_TO relationships")
+                
+                # Delete ALL remaining relationships on Person nodes
+                # (includes WORKS_FOR_ORG cross-entity links and any other edges)
+                r_extra = session.run("""
+                    MATCH (p:Person)-[r]-()
+                    DELETE r
+                    RETURN count(r) as deleted
+                """).single()
+                if r_extra['deleted'] > 0:
+                    logging.info(f"  Deleted {r_extra['deleted']:,} additional Person relationships (cross-entity links, etc.)")
+                
+                # Delete Person entity nodes (now safe — all relationships removed)
+                r2 = session.run("""
+                    MATCH (p:Person) DELETE p
+                    RETURN count(p) as deleted
+                """).single()
+                logging.info(f"  Deleted {r2['deleted']:,} Person nodes")
+                
+                # Delete similarity edges between PersonRecords
+                r3 = session.run("""
+                    MATCH (pr1:PersonRecord)-[r:IS_SIMILAR_TO]-(pr2:PersonRecord)
+                    DELETE r
+                    RETURN count(r) as deleted
+                """).single()
+                logging.info(f"  Deleted {r3['deleted']:,} IS_SIMILAR_TO edges")
+                
+                # Clear componentId from all records
+                session.run("MATCH (pr:PersonRecord) REMOVE pr.componentId")
+                
+                # Remove temporary labels from previous operations
+                session.run("MATCH (n:NewRecord) REMOVE n:NewRecord")
+                session.run("MATCH (n:AffectedPersonRecord) REMOVE n:AffectedPersonRecord")
+                
+                logging.info("  Rebuild cleanup complete — graph structure cleared")
         
         def _import_new_records(self, filepath: str, source: str, batch_day=None) -> int:
             """Import new records with NewRecord label."""
@@ -763,6 +888,8 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             """Main entry point matching other importers."""
             if mode == "initial":
                 self.import_initial_load(filepath, source, batch_day=batch_day)
+            elif mode == "rebuild":
+                self.import_rebuild(filepath, source, batch_day=batch_day)
             else:
                 self.import_incremental(filepath, source, batch_day=batch_day)
             

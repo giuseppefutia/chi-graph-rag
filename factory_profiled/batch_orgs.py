@@ -67,8 +67,6 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
             self.backend = backend
             self.batch_size = 1000
             self.use_louvain = True
-            
-            # NEW: Address matching configuration (default: enabled, aligned with orgs_cluster.py)
             self.require_address_match = True
             self._update_threshold()
             
@@ -444,7 +442,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
             Requires name similarity > 0.3 (very low threshold since the contract
             relationship provides strong structural confirmation).
             """
-            contract_threshold = 0.3  # Low threshold — contract confirms identity
+            contract_threshold = 0.3  # Low threshold â€” contract confirms identity
             
             with self._driver.session(database=self._database) as session:
                 result = session.run("""
@@ -563,6 +561,111 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 raise
             
             self._finalize_profiling()
+        
+        # =====================================================================
+        # FULL REBUILD (Decision engine triggered)
+        # =====================================================================
+        
+        def import_rebuild(self, filepath: str, source: str = "CONTRACTS", batch_day=None):
+            """
+            Full rebuild: import new day's records, then re-cluster entire org graph.
+            
+            Deletes all existing OrganizationGroup clusters, similarity edges,
+            and cluster assignments, then recomputes from scratch.
+            """
+            day_info = f" (Day {batch_day})" if batch_day is not None else ""
+            logging.info("=" * 70)
+            logging.info(f"FULL REBUILD - Organizations ({source}){day_info}")
+            logging.info(f"Similarity mode: {'address_match' if self.require_address_match else 'name_only'} (threshold={self.similarity_threshold})")
+            logging.info("=" * 70)
+            
+            # Step 1: Import new records for this day
+            self._track_step_start("org_import_records")
+            try:
+                new_count = self._import_new_records(filepath, source, batch_day=batch_day)
+                self.entity_metrics["new_records_imported"] = new_count
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 2: Delete existing clusters, relationships, and similarity edges
+            self._track_step_start("org_rebuild_cleanup")
+            try:
+                self._rebuild_cleanup()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 3: Re-create ALL similarity edges from scratch
+            self._track_step_start("org_create_similarity")
+            try:
+                self._create_all_similarity()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 4: Re-run FULL clustering on entire graph
+            self._track_step_start("org_run_clustering")
+            try:
+                self._run_full_clustering()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            # Step 5: Re-create ALL OrganizationGroup cluster entities
+            self._track_step_start("org_create_clusters")
+            try:
+                self._create_org_clusters()
+                self._track_step_end(success=True)
+            except Exception as e:
+                self._track_step_end(success=False, error=str(e))
+                raise
+            
+            self._finalize_profiling()
+        
+        def _rebuild_cleanup(self):
+            """
+            Delete existing org clusters, cluster relationships, and similarity edges.
+            
+            After cleanup, only bare Organization nodes remain with their
+            properties intact. All graph structure is removed for rebuild.
+            """
+            with self._driver.session(database=self._database) as session:
+                # Delete cluster assignments
+                r1 = session.run("""
+                    MATCH (o:Organization)-[r:BELONGS_TO_ORG_GROUP]->(og:OrganizationGroup)
+                    DELETE r
+                    RETURN count(r) as deleted
+                """).single()
+                logging.info(f"  Deleted {r1['deleted']:,} BELONGS_TO_ORG_GROUP relationships")
+                
+                # Delete OrganizationGroup entity nodes
+                r2 = session.run("""
+                    MATCH (og:OrganizationGroup) DELETE og
+                    RETURN count(og) as deleted
+                """).single()
+                logging.info(f"  Deleted {r2['deleted']:,} OrganizationGroup nodes")
+                
+                # Delete similarity edges
+                r3 = session.run("""
+                    MATCH (o1:Organization)-[r:IS_SIMILAR_TO]-(o2:Organization)
+                    DELETE r
+                    RETURN count(r) as deleted
+                """).single()
+                logging.info(f"  Deleted {r3['deleted']:,} IS_SIMILAR_TO edges")
+                
+                # Clear componentId from all records
+                session.run("MATCH (o:Organization) REMOVE o.componentId")
+                
+                # Remove temporary labels
+                session.run("MATCH (n:NewOrganization) REMOVE n:NewOrganization")
+                session.run("MATCH (n:AffectedOrganization) REMOVE n:AffectedOrganization")
+                
+                logging.info("  Rebuild cleanup complete — org graph structure cleared")
         
         def _import_new_records(self, filepath: str, source: str, batch_day=None) -> int:
             """Import new records with NewOrganization label."""
@@ -1010,6 +1113,8 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
             """Main entry point matching other importers."""
             if mode == "initial":
                 self.import_initial_load(filepath, source, batch_day=batch_day)
+            elif mode == "rebuild":
+                self.import_rebuild(filepath, source, batch_day=batch_day)
             else:
                 self.import_incremental(filepath, source, batch_day=batch_day)
             
