@@ -7,11 +7,11 @@ Orchestrates batch_people.py and batch_orgs.py, plus imports:
 - Person-Department relationships
 
 Production Data Model Alignment:
-    ContractRecord -[:INCLUDED_IN_CONTRACT]â†’ Contract
-    ContractRecord -[:HAS_VENDOR]â†’ Organization
-    Department -[:ASSIGNS_CONTRACT]â†’ Contract
-    PersonRecord -[:WORKS_FOR_DEPARTMENT]â†’ Department
-    Person -[:WORKS_FOR_ORG]â†’ Organization
+    ContractRecord -[:INCLUDED_IN_CONTRACT]→ Contract
+    ContractRecord -[:HAS_VENDOR]→ Organization
+    Department -[:ASSIGNS_CONTRACT]→ Contract
+    PersonRecord -[:WORKS_FOR_DEPARTMENT]→ Department
+    Person -[:WORKS_FOR_ORG]→ Organization
 
 Usage:
     from mlops_evaluation.synthetic_importer import create_standalone_importer
@@ -100,7 +100,6 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                 'cross_entity_links': 0,
                 'person_affected_records': 0,
                 'org_affected_records': 0,
-                # NEW: Extended entity stats
                 'departments_imported': 0,
                 'contracts_imported': 0,
                 'contract_records_imported': 0,
