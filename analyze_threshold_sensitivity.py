@@ -23,31 +23,34 @@ from collections import defaultdict
 from typing import Any, Dict, List, Optional, Tuple
 
 
-def find_report_files(results_dir: str) -> List[Tuple[str, str]]:
+def find_report_files(results_dir: str) -> List[str]:
     """
     Find all experiment report JSON files in results directory.
     
     Returns:
-        List of (filepath, experiment_name) tuples
+        List of filepaths (deduplicated)
     """
+    seen = set()
     reports = []
     
-    # Search for report files in subdirectories
-    for pattern in [
-        os.path.join(results_dir, "**/integrated_report_*.json"),
-        os.path.join(results_dir, "*/integrated_report_*.json"),
-    ]:
-        for filepath in glob.glob(pattern, recursive=True):
-            # Skip analysis files
-            if '_analysis.json' in filepath:
-                continue
+    # Single recursive glob covers all depths
+    for filepath in glob.glob(os.path.join(results_dir, "**", "integrated_report_*.json"), recursive=True):
+        # Skip analysis files and duplicates
+        if '_analysis.json' in filepath:
+            continue
+        real = os.path.realpath(filepath)
+        if real not in seen:
+            seen.add(real)
             reports.append(filepath)
     
+    # Also check flat directory (no subdirs)
     if not reports:
-        # Try flat directory
         for filepath in glob.glob(os.path.join(results_dir, "integrated_report_*.json")):
             if '_analysis.json' not in filepath:
-                reports.append(filepath)
+                real = os.path.realpath(filepath)
+                if real not in seen:
+                    seen.add(real)
+                    reports.append(filepath)
     
     return sorted(reports)
 
@@ -372,6 +375,8 @@ def main():
     parser.add_argument('--results-dir', required=True, help='Directory containing experiment results')
     parser.add_argument('--output-csv', default=None, help='Optional CSV output path')
     parser.add_argument('--verbose', action='store_true', help='Show detailed per-day analysis')
+    parser.add_argument('--include-ablation', action='store_true', 
+                        help='Include ablation experiments (excluded by default)')
     args = parser.parse_args()
     
     # Find reports
@@ -387,19 +392,47 @@ def main():
         print(f"  {f}")
     
     # Parse all reports
-    results = []
+    all_results = []
     for filepath in report_files:
         try:
             result = parse_report(filepath)
-            results.append(result)
+            all_results.append(result)
             print(f"  ✓ Parsed: threshold={result['threshold']}, engine={result['engine']}, "
-                  f"person_f1={result['person_f1']:.4f}")
+                  f"person_f1={result['person_f1']:.4f}, name={result['experiment_name']}")
         except Exception as e:
             print(f"  ✗ Failed to parse {filepath}: {e}")
     
-    if not results:
+    if not all_results:
         print("ERROR: No valid results parsed.")
         sys.exit(1)
+    
+    # Separate ablation experiments (they test signal combinations, not thresholds)
+    ablation = [r for r in all_results if 'ablation' in r['experiment_name'].lower()]
+    results = [r for r in all_results if 'ablation' not in r['experiment_name'].lower()]
+    
+    if ablation and not args.include_ablation:
+        print(f"\n  Excluded {len(ablation)} ablation experiments (use --include-ablation to include):")
+        for r in ablation:
+            print(f"    {r['experiment_name']:40s} F1={r['person_f1']:.4f}")
+    elif ablation:
+        results = all_results
+    
+    # Deduplicate: if comparison_* and threshold_* exist at same engine+threshold,
+    # prefer the threshold_ experiment (dedicated threshold sensitivity run)
+    by_key = {}
+    for r in results:
+        key = (r['engine'], round(r['threshold'], 3))
+        if key not in by_key:
+            by_key[key] = r
+        elif 'threshold' in r['experiment_name'].lower() and 'threshold' not in by_key[key]['experiment_name'].lower():
+            by_key[key] = r  # prefer threshold_ experiment
+    
+    results = sorted(by_key.values(), key=lambda r: (r['threshold'], r['engine']))
+    
+    print(f"\n  Using {len(results)} experiments for analysis:")
+    for r in results:
+        print(f"    {r['experiment_name']:40s} engine={r['engine']:10s} "
+              f"threshold={r['threshold']:.2f} F1={r['person_f1']:.4f}")
     
     # Generate tables
     print_main_comparison_table(results)
@@ -422,7 +455,7 @@ def main():
           f"(threshold={best_overall['threshold']}, engine={best_overall['engine']})")
     
     # Find threshold where singleton ratio crosses key boundaries
-    for engine in set(r['engine'] for r in results):
+    for engine in sorted(set(r['engine'] for r in results)):
         engine_results = sorted(
             [r for r in results if r['engine'] == engine and r['final_singleton_ratio'] > 0],
             key=lambda x: x['threshold']

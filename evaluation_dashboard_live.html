@@ -1,0 +1,754 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KG Entity Resolution — Evaluation Dashboard</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+  :root {
+    --rule:#dc2626; --adaptive:#2563eb; --gim:#16a34a; --wcc:#8b5cf6; --gap:#f59e0b;
+    --bg:#f8fafc; --card:#fff; --border:#e2e8f0; --text:#1e293b; --muted:#94a3b8;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(--text)}
+  .container{max-width:960px;margin:0 auto;padding:24px}
+  h1{font-size:22px;font-weight:800;margin-bottom:2px}
+  .subtitle{font-size:13px;color:var(--muted);margin-bottom:20px}
+  .tabs{display:flex;gap:2px;border-bottom:2px solid var(--border);margin-bottom:20px;overflow-x:auto}
+  .tab{padding:10px 18px;border:none;background:transparent;font-size:13px;font-weight:500;color:var(--muted);cursor:pointer;border-bottom:3px solid transparent;white-space:nowrap;transition:all .15s}
+  .tab:hover{color:var(--text)}.tab.active{color:var(--adaptive);font-weight:700;border-bottom-color:var(--adaptive);background:#fff}
+  .panel{display:none}.panel.active{display:block}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:20px;margin-bottom:16px}
+  .card-title{font-size:15px;font-weight:700;margin-bottom:2px}
+  .card-sub{font-size:12px;color:var(--muted);margin-bottom:14px}
+  .stats{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+  .stat{text-align:center;padding:10px 16px;background:var(--card);border:1px solid var(--border);border-radius:8px;flex:1;min-width:130px}
+  .stat-label{font-size:11px;color:var(--muted);font-weight:500;margin-bottom:2px}
+  .stat-value{font-size:22px;font-weight:700}
+  .stat-sub{font-size:11px;color:var(--muted)}
+  .chart-row{display:flex;gap:16px;flex-wrap:wrap}.chart-row>div{flex:1;min-width:280px}
+  .sub-tabs{display:flex;gap:8px;margin-bottom:16px}
+  .sub-tab{padding:6px 14px;border-radius:6px;border:1px solid var(--border);background:#fff;font-size:12px;font-weight:600;cursor:pointer;transition:all .12s}
+  .sub-tab.active{border-color:var(--adaptive);background:#eff6ff;color:var(--adaptive)}
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th{padding:8px 10px;text-align:left;border-bottom:2px solid var(--border);font-weight:700}
+  th.r,td.r{text-align:right}
+  td{padding:6px 10px;border-bottom:1px solid var(--border)}
+  tr:nth-child(even){background:#fafafa}
+  .badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600;margin-right:4px}
+  .engine-cards{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+  .engine-card{flex:1;min-width:160px;background:#fff;border:1px solid var(--border);border-radius:10px;padding:16px;text-align:center}
+  .engine-name{font-size:13px;font-weight:700;margin-bottom:8px}
+  .engine-f1{font-size:28px;font-weight:700}
+  .engine-sub{font-size:11px;color:var(--muted);margin-top:4px}
+  .corr-row{display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:8px}
+  .corr-label{width:200px;font-size:12px;font-weight:600}
+  .corr-bar-bg{flex:1;height:20px;background:#f3f4f6;border-radius:10px;position:relative;overflow:hidden}
+  .corr-bar{position:absolute;height:100%;border-radius:10px;opacity:.7}
+  .corr-mid{position:absolute;left:50%;top:0;bottom:0;width:2px;background:#ccc}
+  .corr-val{width:70px;font-size:13px;font-weight:700;text-align:right}
+  .corr-str{width:80px;font-size:11px;color:var(--muted)}
+
+  /* Drop zone */
+  .drop-zone{border:2px dashed var(--border);border-radius:12px;padding:40px 20px;text-align:center;transition:all .2s;margin-bottom:20px;cursor:pointer}
+  .drop-zone:hover,.drop-zone.dragover{border-color:var(--adaptive);background:#eff6ff}
+  .drop-zone-title{font-size:16px;font-weight:700;margin-bottom:4px}
+  .drop-zone-sub{font-size:12px;color:var(--muted)}
+  .loaded-files{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;justify-content:center}
+  .file-tag{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:6px;font-size:11px;font-weight:600;color:#fff}
+  .file-tag .x{cursor:pointer;opacity:.7;margin-left:2px}.file-tag .x:hover{opacity:1}
+  .source-badge{font-size:10px;padding:2px 6px;border-radius:4px;font-weight:700;margin-left:8px}
+  .live{background:#dcfce7;color:#16a34a}.demo{background:#fef3c7;color:#92400e}
+
+  canvas{max-width:100%}
+  @media(max-width:640px){.container{padding:12px}.stats{gap:8px}.stat{min-width:100px;padding:8px}.stat-value{font-size:18px}.chart-row{flex-direction:column}}
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>KG Entity Resolution — Evaluation Dashboard</h1>
+  <p class="subtitle">
+    Load experiment JSON reports or explore with built-in demo data
+    <span id="sourceTag" class="source-badge demo">DEMO DATA</span>
+  </p>
+
+  <!-- DROP ZONE -->
+  <div class="drop-zone" id="dropZone">
+    <div class="drop-zone-title">Drop experiment JSON files here</div>
+    <div class="drop-zone-sub">
+      or <label style="color:var(--adaptive);cursor:pointer;text-decoration:underline">click to browse<input type="file" id="fileInput" multiple accept=".json" style="display:none"></label>
+      — accepts <code>integrated_report_*.json</code> files
+    </div>
+    <div class="loaded-files" id="loadedFiles"></div>
+  </div>
+
+  <!-- TABS -->
+  <div class="tabs">
+    <button class="tab active" data-tab="trajectory">F1 Trajectory</button>
+    <button class="tab" data-tab="threshold">Threshold Sensitivity</button>
+    <button class="tab" data-tab="engines">Engine Comparison</button>
+    <button class="tab" data-tab="learning">Adaptive Learning</button>
+    <button class="tab" data-tab="tradeoff">Quality–Cost</button>
+  </div>
+
+  <!-- TRAJECTORY -->
+  <div id="trajectory" class="panel active">
+    <div class="sub-tabs">
+      <button class="sub-tab active" data-chart="traj-f1">F1 Quality</button>
+      <button class="sub-tab" data-chart="traj-dur">Duration</button>
+      <button class="sub-tab" data-chart="traj-gap">F1 Gap</button>
+    </div>
+    <div class="stats" id="trajStats"></div>
+    <div class="card" id="traj-f1-card"><div class="card-title">F1 Trajectory</div><div class="card-sub">Hover for per-day details.</div><canvas id="cTrajF1" height="180"></canvas></div>
+    <div class="card" id="traj-dur-card" style="display:none"><div class="card-title">Per-Day Duration</div><div class="card-sub">Rebuild cost grows linearly; incremental stays flat.</div><canvas id="cTrajDur" height="180"></canvas></div>
+    <div class="card" id="traj-gap-card" style="display:none"><div class="card-title">F1 Gap</div><div class="card-sub">Difference between engines widens over time.</div><canvas id="cTrajGap" height="180"></canvas></div>
+  </div>
+
+  <!-- THRESHOLD -->
+  <div id="threshold" class="panel">
+    <div class="sub-tabs">
+      <button class="sub-tab active" data-chart="th-f1">F1</button>
+      <button class="sub-tab" data-chart="th-pr">Precision & Recall</button>
+      <button class="sub-tab" data-chart="th-gap">Rebuild Advantage</button>
+    </div>
+    <div class="stats" id="thStats"></div>
+    <div class="card" id="th-f1-card"><div class="card-title">F1 Across Thresholds</div><canvas id="cThF1" height="180"></canvas></div>
+    <div class="card" id="th-pr-card" style="display:none"><div class="card-title">Precision & Recall</div><div class="chart-row"><div><canvas id="cThPrec" height="160"></canvas></div><div><canvas id="cThRec" height="160"></canvas></div></div></div>
+    <div class="card" id="th-gap-card" style="display:none"><div class="card-title">Rebuild Advantage</div><canvas id="cThGap" height="180"></canvas></div>
+  </div>
+
+  <!-- ENGINES -->
+  <div id="engines" class="panel">
+    <div class="engine-cards" id="engineCards"></div>
+    <div class="card"><div class="card-title">F1 and Cost</div><div class="chart-row"><div><canvas id="cEngF1" height="160"></canvas></div><div><canvas id="cEngDur" height="160"></canvas></div></div></div>
+  </div>
+
+  <!-- LEARNING -->
+  <div id="learning" class="panel">
+    <div class="card"><div class="card-title">Adaptive Learning Progression</div><div class="card-sub">Purple = WCC selected. Phase colors: gold=Exploration, green=Outcome, blue=Context.</div><canvas id="cLearn" height="180"></canvas></div>
+    <div class="card"><div class="card-title">Learned Correlations</div><div class="card-sub">From adaptive engine analysis export (if available).</div><div id="corrBars"><div style="color:var(--muted);font-size:12px;padding:20px;text-align:center">Load an adaptive engine *_analysis.json to see correlations, or using demo data.</div></div></div>
+  </div>
+
+  <!-- TRADEOFF -->
+  <div id="tradeoff" class="panel">
+    <div class="card"><div class="card-title">Quality–Cost Tradeoff</div><div class="card-sub">Each point = one experiment. Upper-left is best.</div><canvas id="cScatter" height="200"></canvas></div>
+    <div class="card"><div class="card-title">All Loaded Experiments</div><table><thead><tr><th>Name</th><th>Engine</th><th>Threshold</th><th class="r">Person F1</th><th class="r">Precision</th><th class="r">Recall</th><th class="r">Org F1</th><th class="r">Duration</th><th class="r">Rebuilds</th></tr></thead><tbody id="dataTable"></tbody></table></div>
+  </div>
+</div>
+
+<script>
+// ════════════════════════════════════════════════════════════════════════
+// DATA STORE
+// ════════════════════════════════════════════════════════════════════════
+
+const store = {
+  experiments: [],   // parsed experiment objects
+  isDemo: true,
+};
+
+const ENGINE_COLORS = { rule: '#dc2626', gim: '#16a34a', adaptive: '#2563eb' };
+const LEVEL_NAMES = { 1: 'Exploration', 2: 'Outcome', 3: 'Context' };
+const LEVEL_COLORS = { Exploration: '#f59e0b', Outcome: '#16a34a', Context: '#2563eb' };
+
+// ════════════════════════════════════════════════════════════════════════
+// PARSE EXPERIMENT JSON → normalized object
+// ════════════════════════════════════════════════════════════════════════
+
+function parseExperiment(json, filename) {
+  const c = json.config || {};
+  const engine = c.decision_engine_mode || 'unknown';
+  const threshold = c.person_similarity_threshold || 0.90;
+  const name = c.experiment_name || filename || 'Unnamed';
+
+  const daily = (json.daily_results || []).map(d => {
+    const pr = d.person_result || {};
+    return {
+      day: d.day,
+      f1: pr.resolution_f1 || 0,
+      prec: pr.resolution_precision || 0,
+      rec: pr.resolution_recall || 0,
+      dur: d.total_duration_sec || 0,
+      decision: d.update_decision || 'incremental',
+      algo: d.clustering_algorithm || pr.clustering_algorithm || 'louvain',
+      level: LEVEL_NAMES[d.decision_level] || '',
+      reason: d.decision_reason || '',
+    };
+  });
+
+  const rebuilds = daily.filter(d => d.decision === 'full_rebuild').length;
+
+  return {
+    name, engine, threshold, filename, daily, rebuilds,
+    personF1: json.person_quality?.f1 || daily[daily.length-1]?.f1 || 0,
+    personPrec: json.person_quality?.precision || daily[daily.length-1]?.prec || 0,
+    personRec: json.person_quality?.recall || daily[daily.length-1]?.rec || 0,
+    orgF1: json.org_quality?.f1 || 0,
+    duration: json.summary?.total_duration_sec || daily.reduce((s,d) => s + d.dur, 0),
+    heap: json.profiler?.max_heap_delta_mb || 0,
+    cascading: c.enable_cascading_resolution !== false,
+    contract: c.enable_contract_signal !== false,
+    numDays: c.num_days || daily.length,
+    raw: json,
+  };
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// DEMO DATA (same data as before, embedded)
+// ════════════════════════════════════════════════════════════════════════
+
+function loadDemoData() {
+  const ruleDaily = [
+    {day:0,f1:.4935,prec:.53,rec:.46,dur:4.12,decision:'incremental',algo:'wcc',level:''},
+    {day:1,f1:.5012,prec:.54,rec:.47,dur:0.82,decision:'incremental',algo:'wcc',level:''},
+    {day:2,f1:.5128,prec:.55,rec:.48,dur:1.17,decision:'incremental',algo:'wcc',level:''},
+    {day:3,f1:.5263,prec:.56,rec:.49,dur:1.48,decision:'incremental',algo:'wcc',level:''},
+    {day:4,f1:.5453,prec:.58,rec:.51,dur:5.09,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:5,f1:.5542,prec:.59,rec:.52,dur:8.52,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:6,f1:.5671,prec:.60,rec:.53,dur:12.05,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:7,f1:.5772,prec:.61,rec:.54,dur:15.66,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:8,f1:.5927,prec:.63,rec:.56,dur:19.24,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:9,f1:.6014,prec:.64,rec:.56,dur:22.97,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:10,f1:.6116,prec:.65,rec:.57,dur:26.80,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:11,f1:.6234,prec:.66,rec:.58,dur:30.33,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:12,f1:.6288,prec:.67,rec:.59,dur:33.96,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:13,f1:.6404,prec:.68,rec:.60,dur:37.71,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:14,f1:.6593,prec:.70,rec:.62,dur:41.54,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:15,f1:.6693,prec:.71,rec:.63,dur:45.31,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:16,f1:.6852,prec:.72,rec:.64,dur:49.19,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:17,f1:.6922,prec:.73,rec:.65,dur:53.15,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:18,f1:.7045,prec:.74,rec:.66,dur:57.30,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:19,f1:.7196,prec:.76,rec:.68,dur:61.30,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:20,f1:.7287,prec:.77,rec:.69,dur:65.39,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:21,f1:.7402,prec:.78,rec:.70,dur:69.46,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:22,f1:.7505,prec:.79,rec:.71,dur:73.70,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:23,f1:.7610,prec:.80,rec:.72,dur:77.93,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:24,f1:.7700,prec:.81,rec:.73,dur:82.35,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:25,f1:.7780,prec:.82,rec:.74,dur:86.66,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:26,f1:.7898,prec:.83,rec:.75,dur:91.11,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:27,f1:.7996,prec:.84,rec:.76,dur:95.71,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:28,f1:.8105,prec:.85,rec:.77,dur:100.26,decision:'full_rebuild',algo:'wcc',level:''},
+    {day:29,f1:.8192,prec:.876,rec:.770,dur:104.97,decision:'full_rebuild',algo:'wcc',level:''},
+  ];
+  const adaptDaily = [
+    {day:0,f1:.4928,prec:.53,rec:.46,dur:3.34,decision:'incremental',algo:'louvain',level:'Exploration'},
+    {day:1,f1:.5009,prec:.54,rec:.46,dur:3.89,decision:'incremental',algo:'louvain',level:'Exploration'},
+    {day:2,f1:.5120,prec:.55,rec:.47,dur:0.27,decision:'incremental',algo:'wcc',level:'Exploration'},
+    {day:3,f1:.5268,prec:.56,rec:.49,dur:0.99,decision:'incremental',algo:'louvain',level:'Exploration'},
+    {day:4,f1:.5374,prec:.57,rec:.50,dur:1.61,decision:'incremental',algo:'louvain',level:'Exploration'},
+    {day:5,f1:.5443,prec:.58,rec:.51,dur:2.25,decision:'incremental',algo:'louvain',level:'Outcome'},
+    {day:6,f1:.5534,prec:.59,rec:.52,dur:2.81,decision:'incremental',algo:'louvain',level:'Outcome'},
+    {day:7,f1:.5579,prec:.59,rec:.52,dur:3.19,decision:'incremental',algo:'louvain',level:'Outcome'},
+    {day:8,f1:.5697,prec:.60,rec:.53,dur:3.81,decision:'incremental',algo:'louvain',level:'Outcome'},
+    {day:9,f1:.5770,prec:.61,rec:.54,dur:4.34,decision:'incremental',algo:'louvain',level:'Outcome'},
+    {day:10,f1:.5858,prec:.62,rec:.55,dur:5.02,decision:'incremental',algo:'louvain',level:'Outcome'},
+    {day:11,f1:.5986,prec:.63,rec:.56,dur:5.63,decision:'incremental',algo:'louvain',level:'Outcome'},
+    {day:12,f1:.6034,prec:.64,rec:.56,dur:6.28,decision:'incremental',algo:'louvain',level:'Outcome'},
+    {day:13,f1:.6148,prec:.65,rec:.57,dur:6.70,decision:'incremental',algo:'louvain',level:'Outcome'},
+    {day:14,f1:.6338,prec:.67,rec:.59,dur:7.36,decision:'incremental',algo:'louvain',level:'Outcome'},
+    {day:15,f1:.6395,prec:.68,rec:.60,dur:0.25,decision:'incremental',algo:'wcc',level:'Context'},
+    {day:16,f1:.6507,prec:.69,rec:.61,dur:0.53,decision:'incremental',algo:'wcc',level:'Context'},
+    {day:17,f1:.6571,prec:.69,rec:.61,dur:0.79,decision:'incremental',algo:'wcc',level:'Context'},
+    {day:18,f1:.6665,prec:.70,rec:.62,dur:1.08,decision:'incremental',algo:'wcc',level:'Context'},
+    {day:19,f1:.6808,prec:.72,rec:.64,dur:0.65,decision:'incremental',algo:'louvain',level:'Context'},
+    {day:20,f1:.6859,prec:.72,rec:.64,dur:0.92,decision:'incremental',algo:'louvain',level:'Context'},
+    {day:21,f1:.6961,prec:.73,rec:.65,dur:1.46,decision:'incremental',algo:'louvain',level:'Context'},
+    {day:22,f1:.7063,prec:.74,rec:.66,dur:1.99,decision:'incremental',algo:'louvain',level:'Context'},
+    {day:23,f1:.7160,prec:.75,rec:.67,dur:2.70,decision:'incremental',algo:'louvain',level:'Context'},
+    {day:24,f1:.7204,prec:.76,rec:.67,dur:3.27,decision:'incremental',algo:'louvain',level:'Context'},
+    {day:25,f1:.7276,prec:.77,rec:.68,dur:3.91,decision:'incremental',algo:'louvain',level:'Context'},
+    {day:26,f1:.7358,prec:.77,rec:.69,dur:4.46,decision:'incremental',algo:'louvain',level:'Context'},
+    {day:27,f1:.7421,prec:.78,rec:.69,dur:5.13,decision:'incremental',algo:'louvain',level:'Context'},
+    {day:28,f1:.7505,prec:.79,rec:.70,dur:5.88,decision:'incremental',algo:'louvain',level:'Context'},
+    {day:29,f1:.7562,prec:.869,rec:.667,dur:6.30,decision:'incremental',algo:'louvain',level:'Context'},
+  ];
+
+  const demos = [
+    { name:'Rule 0.90', engine:'rule', threshold:0.90, daily:ruleDaily, personF1:.8192, personPrec:.8761, personRec:.7695, orgF1:.8623, duration:182.9, heap:184.7, rebuilds:26 },
+    { name:'GIM 0.90', engine:'gim', threshold:0.90, daily:adaptDaily.map(d=>({...d,level:''})), personF1:.7605, personPrec:.8710, personRec:.6688, orgF1:.8623, duration:71.4, heap:209.2, rebuilds:0 },
+    { name:'Adaptive 0.90', engine:'adaptive', threshold:0.90, daily:adaptDaily, personF1:.7562, personPrec:.8689, personRec:.6668, orgF1:.8623, duration:67.4, heap:266.9, rebuilds:0 },
+    // Threshold experiments (summary only, no daily)
+    { name:'Adaptive 0.80', engine:'adaptive', threshold:0.80, daily:[], personF1:.7233, personPrec:.7874, personRec:.6689, orgF1:.8623, duration:66.9, heap:320.5, rebuilds:0 },
+    { name:'Rule 0.80',     engine:'rule',     threshold:0.80, daily:[], personF1:.7613, personPrec:.7548, personRec:.7678, orgF1:.8623, duration:213.5, heap:212.3, rebuilds:26 },
+    { name:'Adaptive 0.85', engine:'adaptive', threshold:0.85, daily:[], personF1:.7579, personPrec:.8524, personRec:.6823, orgF1:.8623, duration:71.4, heap:99.1, rebuilds:0 },
+    { name:'Rule 0.85',     engine:'rule',     threshold:0.85, daily:[], personF1:.8027, personPrec:.8511, personRec:.7594, orgF1:.8623, duration:177.7, heap:112.4, rebuilds:26 },
+    { name:'Adaptive 0.95', engine:'adaptive', threshold:0.95, daily:[], personF1:.7621, personPrec:.8907, personRec:.6660, orgF1:.8623, duration:68.2, heap:240.6, rebuilds:0 },
+    { name:'Rule 0.95',     engine:'rule',     threshold:0.95, daily:[], personF1:.8216, personPrec:.8973, personRec:.7578, orgF1:.8623, duration:178.2, heap:304.2, rebuilds:26 },
+  ].map(d => ({ ...d, filename:'demo', cascading:true, contract:true, numDays:30 }));
+
+  store.experiments = demos;
+  store.isDemo = true;
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// CHART MANAGEMENT
+// ════════════════════════════════════════════════════════════════════════
+
+const charts = {};
+
+function destroyAll() {
+  Object.keys(charts).forEach(k => { charts[k].destroy(); delete charts[k]; });
+}
+
+function vline(x, text, color) {
+  return {
+    id: 'vl' + Math.random(),
+    afterDraw(ch) {
+      const xs = ch.scales.x, ys = ch.scales.y, ctx = ch.ctx;
+      const px = xs.getPixelForValue(x);
+      ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.setLineDash([6,4]);
+      ctx.beginPath(); ctx.moveTo(px, ys.top); ctx.lineTo(px, ys.bottom); ctx.stroke();
+      if (text) { ctx.fillStyle = color; ctx.font = '10px sans-serif'; ctx.textAlign = 'left'; ctx.fillText(text, px+4, ys.top+12); }
+      ctx.restore();
+    }
+  };
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// RENDER ALL
+// ════════════════════════════════════════════════════════════════════════
+
+function render() {
+  destroyAll();
+  const exps = store.experiments;
+  document.getElementById('sourceTag').className = 'source-badge ' + (store.isDemo ? 'demo' : 'live');
+  document.getElementById('sourceTag').textContent = store.isDemo ? 'DEMO DATA' : `${exps.length} LOADED`;
+
+  renderTrajectory(exps);
+  renderThreshold(exps);
+  renderEngines(exps);
+  renderLearning(exps);
+  renderTradeoff(exps);
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────
+
+function getByEngine(exps, engine, threshold) {
+  return exps.find(e => e.engine === engine && Math.abs(e.threshold - threshold) < 0.005);
+}
+
+function getThresholds(exps) {
+  return [...new Set(exps.map(e => e.threshold))].sort();
+}
+
+function statHTML(label, value, sub, color) {
+  return `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value" style="color:${color||'var(--text)'}">${value}</div>${sub?`<div class="stat-sub">${sub}</div>`:''}</div>`;
+}
+
+// ── Trajectory ────────────────────────────────────────────────────────
+
+function renderTrajectory(exps) {
+  // Find experiments with daily data (prefer threshold 0.90)
+  const withDaily = exps.filter(e => e.daily.length > 0).sort((a,b) => Math.abs(a.threshold-0.90) - Math.abs(b.threshold-0.90));
+  if (withDaily.length === 0) {
+    document.getElementById('trajStats').innerHTML = '<div style="color:var(--muted);padding:20px;text-align:center">No experiments with daily data loaded. Load 30-day experiment reports to see trajectories.</div>';
+    return;
+  }
+
+  const datasets = [];
+  const colors = [];
+  withDaily.forEach(exp => {
+    const c = ENGINE_COLORS[exp.engine] || '#666';
+    colors.push(c);
+
+    // Mark WCC days with visible points
+    const ptRadius = exp.daily.map(d => d.algo === 'wcc' ? 6 : 0);
+    const ptBg = exp.daily.map(d => d.algo === 'wcc' ? '#8b5cf6' : c);
+    const ptStyle = exp.daily.map(d => d.algo === 'wcc' ? 'rectRot' : 'circle');
+
+    datasets.push({
+      label: `${exp.name} (F1=${exp.personF1.toFixed(4)})`,
+      data: exp.daily.map(d => d.f1),
+      borderColor: c, borderWidth: 2.5, tension: .2, fill: false,
+      pointRadius: ptRadius, pointHoverRadius: 5,
+      pointBackgroundColor: ptBg, pointBorderColor: 'white', pointBorderWidth: 1.5,
+      pointStyle: ptStyle,
+    });
+  });
+
+  const days = withDaily[0].daily.map(d => d.day);
+  const el = document.getElementById('trajStats');
+  el.innerHTML = withDaily.map(exp => {
+    const c = ENGINE_COLORS[exp.engine] || '#666';
+    const wccDays = exp.daily.filter(d => d.algo === 'wcc').map(d => d.day);
+    const wccNote = wccDays.length > 0 ? `, WCC on days: ${wccDays.join(', ')}` : '';
+    return statHTML(exp.name, exp.personF1.toFixed(4), `${exp.rebuilds} rebuilds, ${exp.duration.toFixed(0)}s${wccNote}`, c);
+  }).join('') + '<div style="font-size:11px;color:var(--muted);margin-top:8px">◆ Purple diamonds = WCC algorithm tested</div>';
+
+  // F1 chart
+  charts.trajF1 = new Chart(document.getElementById('cTrajF1'), {
+    type:'line', data:{ labels:days, datasets },
+    options:{ responsive:true, interaction:{mode:'index',intersect:false},
+      scales:{ y:{ticks:{callback:v=>v.toFixed(2)}} , x:{title:{display:true,text:'Day'}} },
+      plugins:{ tooltip:{ callbacks:{ afterBody(items) {
+        const i = items[0].dataIndex;
+        return withDaily.map(exp => {
+          const d = exp.daily[i];
+          if (!d) return '';
+          return `${exp.name}: ${d.decision}${d.algo?' / '+d.algo:''}${d.level?' / '+d.level:''} (${d.dur.toFixed(1)}s)`;
+        });
+      }}}}
+    },
+  });
+
+  // Duration chart
+  charts.trajDur = new Chart(document.getElementById('cTrajDur'), {
+    type:'line',
+    data:{ labels:days, datasets: withDaily.map((exp,i) => {
+      const ptRadius = exp.daily.map(d => d.algo === 'wcc' ? 5 : 0);
+      const ptBg = exp.daily.map(d => d.algo === 'wcc' ? '#8b5cf6' : colors[i]);
+      const ptStyle = exp.daily.map(d => d.algo === 'wcc' ? 'rectRot' : 'circle');
+      return {
+        label: exp.name, data: exp.daily.map(d=>d.dur),
+        borderColor: colors[i], borderWidth:2.5, tension:.2,
+        pointRadius: ptRadius, pointBackgroundColor: ptBg, pointBorderColor: 'white',
+        pointBorderWidth: 1, pointStyle: ptStyle,
+      };
+    })},
+    options:{ responsive:true, interaction:{mode:'index',intersect:false},
+      scales:{ y:{title:{display:true,text:'Duration (s)'}}, x:{title:{display:true,text:'Day'}} }},
+  });
+
+  // Gap chart (if 2+ experiments)
+  if (withDaily.length >= 2) {
+    const e0 = withDaily[0], e1 = withDaily[1];
+    const gapData = e0.daily.map((d,i) => {
+      const other = e1.daily[i];
+      return other ? Math.abs(d.f1 - other.f1) * 100 : 0;
+    });
+    charts.trajGap = new Chart(document.getElementById('cTrajGap'), {
+      type:'line',
+      data:{ labels:days, datasets:[{
+        label:`F1 Gap: |${e0.name} − ${e1.name}|`,
+        data:gapData, borderColor:'#f59e0b', backgroundColor:'rgba(245,158,11,.15)',
+        borderWidth:2.5, fill:true, pointRadius:0, tension:.3,
+      }]},
+      options:{ responsive:true, scales:{ y:{ticks:{callback:v=>`${v.toFixed(1)}pp`}}, x:{title:{display:true,text:'Day'}} }},
+    });
+  }
+}
+
+// ── Threshold ─────────────────────────────────────────────────────────
+
+function renderThreshold(exps) {
+  const thresholds = getThresholds(exps);
+  const engines = [...new Set(exps.map(e=>e.engine))];
+  const el = document.getElementById('thStats');
+
+  if (thresholds.length < 2) {
+    el.innerHTML = '<div style="color:var(--muted);padding:12px;text-align:center">Load experiments at multiple thresholds to see sensitivity analysis.</div>';
+    return;
+  }
+
+  const best = exps.reduce((a,b) => a.personF1 > b.personF1 ? a : b);
+  el.innerHTML = statHTML('Best F1', best.personF1.toFixed(4), `${best.name}`, ENGINE_COLORS[best.engine]);
+
+  const labels = thresholds.map(t => t.toFixed(2));
+
+  // F1 chart
+  charts.thF1 = new Chart(document.getElementById('cThF1'), {
+    type:'line',
+    data:{ labels, datasets: engines.map(eng => ({
+      label: eng, data: thresholds.map(t => { const e = getByEngine(exps,eng,t); return e ? e.personF1 : null; }),
+      borderColor: ENGINE_COLORS[eng]||'#666', borderWidth:2.5, pointRadius:5,
+    }))},
+    options:{ responsive:true, scales:{ y:{ticks:{callback:v=>v.toFixed(2)}}, x:{title:{display:true,text:'Threshold'}} },
+      plugins:{ tooltip:{ callbacks:{ afterBody(items) {
+        const t = thresholds[items[0].dataIndex];
+        return engines.map(eng => { const e = getByEngine(exps,eng,t); return e ? `${eng}: P=${e.personPrec.toFixed(3)} R=${e.personRec.toFixed(3)} ${e.duration.toFixed(0)}s` : ''; }).filter(Boolean);
+      }}}}
+    },
+  });
+
+  // Precision chart
+  charts.thPrec = new Chart(document.getElementById('cThPrec'), {
+    type:'line',
+    data:{ labels, datasets: engines.map(eng => ({
+      label: eng+' Precision', data: thresholds.map(t => { const e = getByEngine(exps,eng,t); return e ? e.personPrec : null; }),
+      borderColor: ENGINE_COLORS[eng]||'#666', borderWidth:2, pointRadius:4,
+    }))},
+    options:{ responsive:true, scales:{ y:{ticks:{callback:v=>v.toFixed(2)}} }, plugins:{ title:{display:true,text:'Precision'} }},
+  });
+
+  // Recall chart
+  charts.thRec = new Chart(document.getElementById('cThRec'), {
+    type:'line',
+    data:{ labels, datasets: engines.map(eng => ({
+      label: eng+' Recall', data: thresholds.map(t => { const e = getByEngine(exps,eng,t); return e ? e.personRec : null; }),
+      borderColor: ENGINE_COLORS[eng]||'#666', borderWidth:2, pointRadius:4,
+    }))},
+    options:{ responsive:true, scales:{ y:{ticks:{callback:v=>v.toFixed(2)}} }, plugins:{ title:{display:true,text:'Recall'} }},
+  });
+
+  // Gap bars (rule - adaptive at each threshold)
+  const ruleExps = exps.filter(e => e.engine === 'rule');
+  const adaptExps = exps.filter(e => e.engine === 'adaptive');
+  if (ruleExps.length > 0 && adaptExps.length > 0) {
+    const gapData = thresholds.map(t => {
+      const r = getByEngine(exps,'rule',t), a = getByEngine(exps,'adaptive',t);
+      return (r && a) ? (r.personF1 - a.personF1)*100 : 0;
+    });
+    charts.thGap = new Chart(document.getElementById('cThGap'), {
+      type:'bar',
+      data:{ labels, datasets:[{ label:'F1 Gap (pp)', data:gapData, backgroundColor:'#f59e0b', borderRadius:6 }]},
+      options:{ responsive:true, scales:{ y:{ticks:{callback:v=>`+${v.toFixed(1)}pp`}}, x:{title:{display:true,text:'Threshold'}} }},
+    });
+  }
+}
+
+// ── Engines ───────────────────────────────────────────────────────────
+
+function renderEngines(exps) {
+  // Group by engine at threshold closest to 0.90
+  const engines = [...new Set(exps.map(e=>e.engine))];
+  const best = engines.map(eng => {
+    const candidates = exps.filter(e => e.engine === eng);
+    return candidates.sort((a,b) => Math.abs(a.threshold-0.90) - Math.abs(b.threshold-0.90))[0];
+  }).filter(Boolean);
+
+  document.getElementById('engineCards').innerHTML = best.map(e => {
+    const c = ENGINE_COLORS[e.engine] || '#666';
+    return `<div class="engine-card">
+      <div class="engine-name" style="color:${c}">${e.name}</div>
+      <div class="engine-f1">${e.personF1.toFixed(4)}</div>
+      <div class="engine-sub">${e.duration.toFixed(0)}s · ${e.rebuilds} rebuilds</div>
+      <div style="margin-top:8px">
+        <span class="badge" style="background:#dcfce7;color:#16a34a">P: ${e.personPrec.toFixed(3)}</span>
+        <span class="badge" style="background:#ede9fe;color:#8b5cf6">R: ${e.personRec.toFixed(3)}</span>
+      </div>
+    </div>`;
+  }).join('');
+
+  const names = best.map(e=>e.name);
+  const cols = best.map(e => ENGINE_COLORS[e.engine]||'#666');
+
+  charts.engF1 = new Chart(document.getElementById('cEngF1'), {
+    type:'bar',
+    data:{ labels:names, datasets:[{ label:'Person F1', data:best.map(e=>e.personF1), backgroundColor:cols, borderRadius:6 }]},
+    options:{ responsive:true, scales:{ y:{min:Math.min(...best.map(e=>e.personF1))-.03, ticks:{callback:v=>v.toFixed(2)}} }, plugins:{title:{display:true,text:'Quality (F1)'}} },
+  });
+
+  charts.engDur = new Chart(document.getElementById('cEngDur'), {
+    type:'bar',
+    data:{ labels:names, datasets:[{ label:'Duration (s)', data:best.map(e=>e.duration), backgroundColor:cols, borderRadius:6 }]},
+    options:{ responsive:true, plugins:{ title:{display:true,text:'Cost (seconds)'} }},
+  });
+}
+
+// ── Learning ──────────────────────────────────────────────────────────
+
+function renderLearning(exps) {
+  const adapt = exps.filter(e => e.engine === 'adaptive' && e.daily.length > 0)
+    .sort((a,b) => Math.abs(a.threshold-0.90) - Math.abs(b.threshold-0.90))[0];
+  if (!adapt) return;
+
+  const days = adapt.daily.map(d=>d.day);
+  const ptColors = adapt.daily.map(d => d.algo === 'wcc' ? '#8b5cf6' : (LEVEL_COLORS[d.level] || '#2563eb'));
+  const ptRadius = adapt.daily.map(d => d.algo === 'wcc' ? 6 : 3);
+  const ptStyle = adapt.daily.map(d => d.algo === 'wcc' ? 'rectRot' : 'circle');
+
+  charts.learn = new Chart(document.getElementById('cLearn'), {
+    type:'line',
+    data:{ labels:days, datasets:[{
+      label:'Adaptive F1', data:adapt.daily.map(d=>d.f1),
+      borderColor:'#2563eb', borderWidth:2.5, tension:.2,
+      pointBackgroundColor:ptColors, pointBorderColor:'white', pointBorderWidth:1.5,
+      pointRadius:ptRadius, pointStyle:ptStyle, pointHoverRadius:8,
+      segment:{ borderColor: ctx => {
+        const i = ctx.p0DataIndex;
+        const lv = adapt.daily[i]?.level;
+        return LEVEL_COLORS[lv] || '#2563eb';
+      }},
+    }]},
+    options:{ responsive:true, scales:{ y:{ticks:{callback:v=>v.toFixed(2)}}, x:{title:{display:true,text:'Day'}} },
+      plugins:{ tooltip:{ callbacks:{ afterBody(items) {
+        const d = adapt.daily[items[0].dataIndex];
+        return [`Algorithm: ${d.algo}`, `Level: ${d.level||'N/A'}`, `Duration: ${d.dur.toFixed(2)}s`, d.reason ? `Reason: ${d.reason}` : ''];
+      }}}}
+    },
+  });
+
+  // Correlations: try to extract from raw experiment data, fall back to demo
+  const corrEl = document.getElementById('corrBars');
+  let corrs = [];
+
+  // Check if raw data has learned_correlations or analysis data
+  const rawAnalysis = adapt.raw?.adaptive_analysis || adapt.raw?.analysis || null;
+  const learnedCorr = rawAnalysis?.learned_correlations || rawAnalysis?.context_correlations || null;
+
+  if (learnedCorr) {
+    // Extract real correlations from experiment data
+    Object.entries(learnedCorr).forEach(([algo, dims]) => {
+      if (typeof dims === 'object') {
+        Object.entries(dims).forEach(([dim, rho]) => {
+          if (typeof rho === 'number') {
+            const strength = Math.abs(rho) > 0.8 ? 'Very strong' : Math.abs(rho) > 0.5 ? 'Strong' : Math.abs(rho) > 0.3 ? 'Moderate' : 'Weak';
+            corrs.push({ dim: `${dim} × ${algo}`, rho, str: strength });
+          }
+        });
+      }
+    });
+    corrs.sort((a, b) => Math.abs(b.rho) - Math.abs(a.rho));
+    corrs = corrs.slice(0, 8); // top 8
+  }
+
+  if (corrs.length === 0) {
+    // Infer from daily WCC performance pattern
+    const wccDays = adapt.daily.filter(d => d.algo === 'wcc');
+    const louvDays = adapt.daily.filter(d => d.algo === 'louvain' || d.algo === 'leiden');
+    const wccCount = wccDays.length;
+    const louvCount = louvDays.length;
+    const wccAvgF1 = wccCount > 0 ? wccDays.reduce((s,d) => s + d.f1, 0) / wccCount : 0;
+    const louvAvgF1 = louvCount > 0 ? louvDays.reduce((s,d) => s + d.f1, 0) / louvCount : 0;
+
+    corrs = [
+      { dim: `Louvain days: ${louvCount}`, rho: louvAvgF1, str: `avg F1=${louvAvgF1.toFixed(4)}` },
+      { dim: `WCC days: ${wccCount}`, rho: -wccAvgF1, str: `avg F1=${wccAvgF1.toFixed(4)}` },
+    ];
+
+    // Add level breakdown
+    const levels = {};
+    adapt.daily.forEach(d => { const l = d.level || 'Unknown'; levels[l] = (levels[l]||0) + 1; });
+    corrEl.innerHTML =
+      '<div style="font-size:12px;color:var(--muted);margin-bottom:12px">' +
+      'Algorithm selection by day (from daily results):' +
+      '</div>' +
+      '<table style="margin-bottom:12px"><tr><th>Algorithm</th><th class="r">Days</th><th class="r">Avg F1</th><th>Levels</th></tr>' +
+      `<tr><td style="color:#2563eb;font-weight:600">Louvain</td><td class="r">${louvCount}</td><td class="r">${louvAvgF1.toFixed(4)}</td>` +
+      `<td>${louvDays.map(d=>d.day).join(', ')}</td></tr>` +
+      `<tr><td style="color:#8b5cf6;font-weight:600">WCC</td><td class="r">${wccCount}</td><td class="r">${wccAvgF1.toFixed(4)}</td>` +
+      `<td>${wccDays.map(d=>d.day).join(', ')}</td></tr></table>` +
+      '<div style="font-size:12px;color:var(--muted);margin-bottom:8px">' +
+      'Decision levels: ' + Object.entries(levels).map(([l,c]) => `${l}: ${c} days`).join(' · ') +
+      '</div>';
+    return;
+  }
+
+  corrEl.innerHTML = corrs.map(c => {
+    const w = Math.abs(c.rho)*50;
+    const l = c.rho < 0 ? 50-w : 50;
+    const col = c.rho < 0 ? '#dc2626' : '#2563eb';
+    return `<div class="corr-row"><div class="corr-label">${c.dim}</div><div class="corr-bar-bg"><div class="corr-bar" style="width:${w}%;left:${l}%;background:${col}"></div><div class="corr-mid"></div></div><div class="corr-val">ρ = ${c.rho.toFixed(3)}</div><div class="corr-str">${c.str}</div></div>`;
+  }).join('');
+}
+
+// ── Tradeoff ──────────────────────────────────────────────────────────
+
+function renderTradeoff(exps) {
+  const engines = [...new Set(exps.map(e=>e.engine))];
+  const datasets = engines.map(eng => ({
+    label: eng, data: exps.filter(e=>e.engine===eng).map(e=>({x:e.duration,y:e.personF1,name:e.name})),
+    backgroundColor: ENGINE_COLORS[eng]||'#666', pointRadius:7, pointHoverRadius:10,
+    pointStyle: eng==='adaptive' ? 'rectRounded' : 'circle',
+  }));
+
+  charts.scatter = new Chart(document.getElementById('cScatter'), {
+    type:'scatter', data:{ datasets },
+    options:{ responsive:true,
+      scales:{ x:{title:{display:true,text:'Duration (s)'}}, y:{ticks:{callback:v=>v.toFixed(2)},title:{display:true,text:'Person F1'}} },
+      plugins:{ tooltip:{ callbacks:{ label(item) { const d=item.raw; return `${d.name}: F1=${d.y.toFixed(4)}, ${d.x.toFixed(0)}s`; }}}},
+    },
+  });
+
+  // Table
+  const tbody = document.getElementById('dataTable');
+  tbody.innerHTML = exps.sort((a,b) => a.threshold-b.threshold || a.engine.localeCompare(b.engine))
+    .map(e => {
+      const c = ENGINE_COLORS[e.engine] || '#666';
+      return `<tr><td>${e.name}</td><td style="color:${c};font-weight:600">${e.engine}</td><td>${e.threshold.toFixed(2)}</td>
+        <td class="r" style="font-weight:700">${e.personF1.toFixed(4)}</td><td class="r">${e.personPrec.toFixed(4)}</td>
+        <td class="r">${e.personRec.toFixed(4)}</td><td class="r">${e.orgF1.toFixed(4)}</td>
+        <td class="r">${e.duration.toFixed(1)}s</td><td class="r">${e.rebuilds}</td></tr>`;
+    }).join('');
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// FILE LOADING
+// ════════════════════════════════════════════════════════════════════════
+
+function handleFiles(files) {
+  const promises = Array.from(files).filter(f => f.name.endsWith('.json')).map(f =>
+    f.text().then(txt => {
+      try { return { json: JSON.parse(txt), name: f.name }; }
+      catch { return null; }
+    })
+  );
+
+  Promise.all(promises).then(results => {
+    const valid = results.filter(Boolean);
+    if (valid.length === 0) return;
+
+    const parsed = valid.map(r => parseExperiment(r.json, r.name));
+    store.experiments = parsed;
+    store.isDemo = false;
+
+    // Update loaded files display
+    document.getElementById('loadedFiles').innerHTML = parsed.map(e => {
+      const c = ENGINE_COLORS[e.engine] || '#666';
+      return `<span class="file-tag" style="background:${c}">${e.name} <span class="x" onclick="removeExp('${e.filename}')">×</span></span>`;
+    }).join('');
+
+    render();
+  });
+}
+
+function removeExp(filename) {
+  store.experiments = store.experiments.filter(e => e.filename !== filename);
+  if (store.experiments.length === 0) { loadDemoData(); }
+  render();
+  document.getElementById('loadedFiles').innerHTML = store.experiments.filter(e=>e.filename!=='demo').map(e => {
+    const c = ENGINE_COLORS[e.engine] || '#666';
+    return `<span class="file-tag" style="background:${c}">${e.name} <span class="x" onclick="removeExp('${e.filename}')">×</span></span>`;
+  }).join('');
+}
+
+// Drop zone
+const dz = document.getElementById('dropZone');
+const fi = document.getElementById('fileInput');
+dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('dragover'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('dragover'); handleFiles(e.dataTransfer.files); });
+fi.addEventListener('change', e => handleFiles(e.target.files));
+
+// ════════════════════════════════════════════════════════════════════════
+// TAB SWITCHING
+// ════════════════════════════════════════════════════════════════════════
+
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    tab.classList.add('active');
+    document.getElementById(tab.dataset.tab).classList.add('active');
+    Object.values(charts).forEach(c => c.resize());
+  });
+});
+
+document.querySelectorAll('.sub-tabs').forEach(group => {
+  group.querySelectorAll('.sub-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      group.querySelectorAll('.sub-tab').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const id = btn.dataset.chart + '-card';
+      const panel = btn.closest('.panel');
+      panel.querySelectorAll('.card').forEach(card => {
+        if (card.id && card.id.includes('-card')) card.style.display = card.id === id ? 'block' : 'none';
+      });
+      Object.values(charts).forEach(c => c.resize());
+    });
+  });
+});
+
+// ════════════════════════════════════════════════════════════════════════
+// INIT
+// ════════════════════════════════════════════════════════════════════════
+
+Chart.defaults.font.family = "-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif";
+Chart.defaults.font.size = 11;
+Chart.defaults.plugins.legend.labels.usePointStyle = true;
+
+loadDemoData();
+render();
+</script>
+</body>
+</html>
