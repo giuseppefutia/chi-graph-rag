@@ -1,236 +1,56 @@
-# Graph Database Backend Guide
+# Multi-Database Graph Import System: Comparison & Benchmarks
 
-Practical reference for running the Chicago Business Data import pipeline across Neo4j, Memgraph, FalkorDB, and TuringDB.
-
----
-
-## Quick Start
-
-```bash
-# 1. Start databases
-docker compose up -d neo4j memgraph memgraph-lab turingdb falkordb
-
-# 2. Verify connectivity
-python -m database.test
-
-# 3. Run the full pipeline (pick a backend)
-python -m factory_multidb.owners    --backend memgraph --file data/owners.csv    --batch-size 5000
-python -m factory_multidb.employees --backend memgraph --file data/employees.csv --batch-size 5000
-python -m factory_multidb.contracts --backend memgraph --file data/contracts.csv --batch-size 5000
-python -m factory_multidb.licenses  --backend memgraph --file data/licenses.csv  --batch-size 5000
-```
-
-Or use the benchmark script to run all backends back-to-back with a clean DB each time:
-
-```bash
-./run_benchmark.sh memgraph falkordb neo4j
-
-# Skip DB reset between runs
-SKIP_RESET=1 ./run_benchmark.sh falkordb
-```
+A comprehensive comparison of graph database backends for the Chicago Business Data import system, covering Neo4j, Memgraph, FalkorDB, and TuringDB.
 
 ---
 
-## Choosing a Backend
+## Table of Contents
 
-| If you need… | Use | Why |
-|--------------|-----|-----|
-| Fastest total pipeline time | **FalkorDB** | 193s end-to-end vs 230s for the others |
-| Best throughput on complex MERGE queries | **Memgraph** | 1.9× faster than FalkorDB on multi-node-type merges |
-| Mature ecosystem and tooling | **Neo4j** | APOC, GDS, broad community support |
-| Graph algorithms (community detection, etc.) | **Neo4j** or **Memgraph** | GDS and MAGE libraries respectively |
-| Redis ecosystem integration | **FalkorDB** | Native Redis protocol |
-| Data versioning / audit trail | **TuringDB** | Built-in change/commit model |
-
----
-
-## Pipeline Overview
-
-Four CSV files are imported in sequence. Each step creates nodes and relationships in the same graph schema regardless of backend.
-
-| Step | Module | CSV | Records | Creates |
-|------|--------|-----|--------:|---------|
-| 1 | `owners` | owners.csv | 326,111 | PersonRecord, Property |
-| 2 | `employees` | employees.csv | 32,400 | PersonRecord, Department, WORKS_FOR_DEPARTMENT |
-| 3 | `contracts` | contracts.csv | 182,990 | ContractRecord, Contract, Organization, Address, ProcurementType, Department, ContractType |
-| 4 | `licenses` | licenses.csv | 53,686 | LicenseRecord, LicenseType, Organization, PersonRecord, Address |
-
-All importers accept `--backend`, `--file`, and `--batch-size` via CLI. The factory pattern (`chi_*_importer_factory`) generates a backend-specific class from a shared base importer.
+1. [System Overview](#system-overview)
+2. [Database Setup](#database-setup)
+3. [Feature Comparison Matrix](#feature-comparison-matrix)
+4. [Import Pipeline Scripts](#import-pipeline-scripts)
+5. [Performance Benchmarks](#performance-benchmarks)
+6. [Entity Resolution Pipeline](#entity-resolution-pipeline)
+7. [Backend-Specific Quirks & Workarounds](#backend-specific-quirks--workarounds)
+8. [Recommendations](#recommendations)
 
 ---
 
-## Measured Performance
+## System Overview
 
-Benchmarked on MacBook Pro, Docker Desktop, `batch_size=5000`, clean DB per backend. February 2026.
+This system imports Chicago business data (owners, employees, contracts, licenses) into graph databases and performs entity resolution to cluster PersonRecord nodes into Person entities and Organization nodes into OrganizationGroup entities.
 
-### Total Wall Time
+**Architecture:**
+```
+CSV Data Sources          Graph Databases         Entity Resolution
+┌──────────────┐         ┌──────────────┐        ┌──────────────────┐
+│ owners.csv   │───┬────▶│ Neo4j        │───────▶│ PersonRecord     │
+│ employees.csv│   │     │ Memgraph     │        │    ↓             │
+│ contracts.csv│   │     │ FalkorDB     │        │ IS_SIMILAR_TO    │
+│ licenses.csv │   │     │ TuringDB     │        │    ↓             │
+└──────────────┘   │     └──────────────┘        │ WCC Clustering   │
+                   │                             │    ↓             │
+                   │                             │ Person / OrgGroup│
+                   └────────────────────────────▶└──────────────────┘
+```
 
-| Step | Memgraph | FalkorDB | Neo4j |
-|------|:--------:|:--------:|:-----:|
-| Owners (326K) | 40.9s | **35.0s** | 41.1s |
-| Employees (32K) | 9.4s | **8.9s** | 9.6s |
-| Contracts (183K) | **99.0s** | 107.1s | 110.0s |
-| Licenses (54K) | 80.4s | **42.0s** | 72.4s |
-| **Total** | 229.7s | **193.0s** | 233.1s |
+**Dataset sizes:**
 
-### Throughput by Operation Type
+| CSV File | Records | Description |
+|----------|---------|-------------|
+| owners.csv | 326,111 | Business owner PersonRecords |
+| employees.csv | 32,400 | Employee PersonRecords + Departments |
+| contracts.csv | 182,990 | ContractRecords, Vendors, Departments |
+| licenses.csv | 53,686 | LicenseRecords, Organizations, Addresses |
 
-**Simple inserts** (single node type per query) — FalkorDB wins:
-
-| Operation | Memgraph | FalkorDB | Neo4j |
-|-----------|:--------:|:--------:|:-----:|
-| Owners → PersonRecord | 10,145/s | **12,660/s** | 10,253/s |
-| Employees → PersonRecord + Dept | 4,962/s | **5,464/s** | 4,831/s |
-| Contracts → ContractRecord | 6,427/s | **10,854/s** | 6,882/s |
-| Licenses → LicenseRecord | 4,120/s | **8,279/s** | 4,627/s |
-
-**Complex multi-MERGE** (4+ node types and relationships per row) — Memgraph wins:
-
-| Operation | Memgraph | FalkorDB | Neo4j |
-|-----------|:--------:|:--------:|:-----:|
-| Contracts → Vendors & Orders | **5,214/s** | 2,781/s | 3,682/s |
-
-This is the one step where FalkorDB's inline query building is a disadvantage. Bolt-based parameterized batching (Memgraph, Neo4j) scales better as query complexity grows.
-
-### What the Numbers Mean
-
-The three backends all finish within 40 seconds of each other on ~600K total records. The performance gap shows up in how you use them, not whether they can handle the data:
-
-- **FalkorDB** is ~24% faster on straightforward node creation but ~47% slower on the heaviest relationship merge step.
-- **Memgraph** is steady across all operation types and wins on the most complex queries.
-- **Neo4j** sits in the middle on every single step — never the fastest, never the slowest, always within 15% of the leader.
+**Total records imported:** ~595,187 across 4 datasets, each processed in multiple passes.
 
 ---
 
-## Backend-Specific Gotchas
+## Database Setup
 
-### Memgraph
-
-**Constraints don't create indexes.** You must create both explicitly:
-
-```python
-queries = [
-    adapter.unique_constraint("PersonRecord", "id", "person_record_id"),
-    adapter.index("PersonRecord", "id"),  # required — constraint alone won't index
-]
-```
-
-**Use ANALYTICAL mode for bulk imports.** Without it, write-ahead logging slows every insert:
-
-```cypher
-STORAGE MODE IN_MEMORY_ANALYTICAL;
--- ... bulk imports ...
-STORAGE MODE IN_MEMORY_TRANSACTIONAL;
-```
-
-**MAGE procedures require `project(p)` syntax with a path variable:**
-
-```cypher
--- Correct
-MATCH p = (n:PersonRecord)-[:SIMILAR_TO*1..10]-(m:PersonRecord)
-WITH project(p) AS subgraph
-CALL community_detection.get(subgraph) YIELD node, community_id
-
--- Wrong (won't work)
--- project(a, e) syntax is not supported
-```
-
-### FalkorDB
-
-**No parameterized UNWIND.** FalkorDB can't bind `$batch` to a list of objects. The importer inlines all data directly into the query string:
-
-```python
-# The FalkorDBBaseImporter handles this automatically:
-# UNWIND $batch AS item ... → UNWIND [{...}, {...}] AS item ...
-```
-
-**`toString()` is mandatory before string functions on mixed-type properties.** If a property ever stores an integer (e.g., a numeric vendor ID in `Organization.name`), `toLower()` and `text.jaroWinkler()` crash:
-
-```
-redis.exceptions.ResponseError: Type mismatch: expected String or Null but was Integer
-```
-
-```cypher
--- Crashes on integer values:
-WHERE toLower(o1.name) = toLower(o2.name)
-
--- Safe:
-WHERE toLower(toString(o1.name)) = toLower(toString(o2.name))
-```
-
-**Avoid Cartesian products on large node sets.** A naive dual-MATCH on 50K+ Organization nodes creates billions of pairs. Use a sequential pattern so FalkorDB can use an index on the second MATCH:
-
-```cypher
--- Slow (Cartesian product):
-MATCH (o1:Organization), (o2:Organization)
-WHERE id(o1) < id(o2) AND toLower(o1.name) = toLower(o2.name)
-
--- Fast (indexed lookup on second MATCH):
-MATCH (o1:Organization) WHERE o1.name IS NOT NULL
-WITH o1, toLower(toString(o1.name)) AS name_key
-WHERE name_key <> '' AND name_key <> '?'
-MATCH (o2:Organization) WHERE o2.name IS NOT NULL AND id(o1) < id(o2)
-  AND toLower(toString(o2.name)) = name_key
-MERGE (o1)-[:IS_SIMILAR_TO]-(o2)
-```
-
-**FLEX library required for text similarity functions:**
-
-```bash
-docker exec falkordb redis-cli GRAPH.CONFIG SET FLEX_ENABLED true
-```
-
-### Neo4j
-
-**APOC and GDS are optional plugins** — the Docker image needs them explicitly:
-
-```yaml
-environment:
-  - NEO4J_PLUGINS=["apoc", "graph-data-science"]
-```
-
-The importer uses APOC for text processing (`apoc.text.capitalizeAll`, `apoc.text.replace`) and GDS for graph algorithms (Louvain). Without them, the system falls back to simpler Cypher.
-
-### TuringDB
-
-**No UNWIND, no MERGE, no CASE.** The importer strips `UNWIND $batch AS item` and executes the query body once per row with inlined values. This makes TuringDB roughly 10× slower than the batched backends.
-
-**Every write requires a change/commit cycle:**
-
-```python
-change = self.new_change()
-self.checkout(change=change)
-self._client.query("CREATE (:Person {name: 'Alice'})")
-self._client.query("COMMIT")
-self._client.query("CHANGE SUBMIT")
-self.checkout()  # back to main
-```
-
-**Cannot mix types for the same property.** If one node stores `name: 42` and another stores `name: "Alice"`, queries will fail. Clean your data or ensure consistent types before import.
-
-**Derived fields must be computed in Python.** Since there's no CASE expression, things like `fullName` concatenation happen in the CSV processing step, not in Cypher.
-
----
-
-## Feature Matrix
-
-| Feature | Neo4j | Memgraph | FalkorDB | TuringDB |
-|---------|:-----:|:--------:|:--------:|:--------:|
-| Protocol | Bolt | Bolt | Redis + Bolt | REST |
-| UNWIND $batch | ✅ | ✅ | ✅ (inline only) | ❌ |
-| MERGE | ✅ | ✅ | ✅ | ❌ |
-| CASE expressions | ✅ | ✅ | ✅ | ❌ |
-| Parameterized queries | ✅ | ✅ | ❌ | ❌ |
-| Fulltext indexes | ✅ | ✅ | ✅ | ❌ |
-| APOC functions | ✅ | ❌ | ❌ | ❌ |
-| Graph algorithms | GDS | MAGE | FLEX | ❌ |
-| Text similarity | `apoc.text.sorensenDiceSimilarity` | ❌ | `text.jaroWinkler` | ❌ |
-| In-memory mode | ❌ | ✅ (ANALYTICAL) | ✅ | ✅ |
-| Versioning | ❌ | ❌ | ❌ | ✅ |
-
----
-
-## Docker Setup
+### Docker Compose Configuration
 
 ```yaml
 services:
@@ -335,104 +155,659 @@ volumes:
   falkordb-data:
 ```
 
+### Starting the Databases
+
+```bash
+docker-compose up -d neo4j memgraph memgraph-lab turingdb falkordb
+```
+
+### Verification Script
+
+```python
+# test.py - Verify connectivity to all backends
+from graph_db import Neo4jGraphDB, MemgraphDB, TuringDB, FalkorDB
+
+def test_neo4j():
+    with Neo4jGraphDB() as db:
+        db.query("CREATE (n:Test {name: 'ping'}) RETURN n.name AS name")
+        result = db.query("MATCH (n:Test) RETURN n.name AS name")
+        print(f"Neo4j: {result}")
+        db.query("MATCH (n:Test) DELETE n")
+
+def test_memgraph():
+    with MemgraphDB() as db:
+        db.query("CREATE (n:Test {name: 'ping'}) RETURN n.name AS name")
+        result = db.query("MATCH (n:Test) RETURN n.name AS name")
+        print(f"Memgraph: {result}")
+        db.query("MATCH (n:Test) DELETE n")
+
+def test_turingdb():
+    with TuringDB() as db:
+        db.create_graph("test_graph")
+        change = db.new_change()
+        db.checkout(change=change)
+        db.query("CREATE (:Test {name: 'ping'})")
+        db.query("COMMIT")
+        db.query("CHANGE SUBMIT")
+        db.checkout()
+        result = db.query("MATCH (n:Test) RETURN n.name AS name")
+        print(f"TuringDB: {result.to_dict('records')}")
+
+def test_falkordb():
+    with FalkorDB() as db:
+        db.query("CREATE (n:Test {name: 'ping'})")
+        result = db.query("MATCH (n:Test) RETURN n.name AS name")
+        print(f"FalkorDB: {result}")
+        db.query("MATCH (n:Test) DELETE n")
+```
+
+**Results:**
+```
+Neo4j:    [{'name': 'ping'}]
+Memgraph: [{'name': 'ping'}]
+TuringDB: [{'name': 'ping'}]
+FalkorDB: [['ping']]
+```
+
 ---
 
-## Optimization Tips
+## Feature Comparison Matrix
 
-1. **Batch size 5000** gives the best throughput across all backends. Larger batches have diminishing returns and can cause memory issues on FalkorDB's inline queries.
-
-2. **Memgraph: always switch to ANALYTICAL mode** before bulk imports. The importers do this automatically.
-
-3. **FalkorDB: wrap everything in `toString()`** when calling string functions. It's cheap and prevents type mismatch crashes.
-
-4. **Neo4j: APOC text functions** (`capitalizeAll`, `replace`) produce cleaner `fullName` values than basic Cypher string concatenation. The importers detect APOC availability and use it when present.
-
-5. **TuringDB: pre-compute derived fields in Python.** Don't rely on Cypher for string manipulation — it doesn't support the necessary expressions.
+| Feature | Neo4j | Memgraph | FalkorDB | TuringDB |
+|---------|:-----:|:--------:|:--------:|:--------:|
+| **Query Language** | Cypher | openCypher | openCypher | Cypher-subset |
+| **Protocol** | Bolt | Bolt | Redis + Bolt | REST API |
+| **UNWIND Support** | ✅ | ✅ | ✅ (inline only) | ❌ |
+| **MERGE Support** | ✅ | ✅ | ✅ | ❌ |
+| **CASE Expressions** | ✅ | ✅ | ✅ | ❌ |
+| **Parameterized Queries** | ✅ | ✅ | ❌ | ❌ |
+| **Fulltext Index** | ✅ | ✅ | ✅ | ❌ |
+| **APOC Functions** | ✅ | ❌ | ❌ | ❌ |
+| **Graph Algorithms** | GDS Library | MAGE Library | Built-in `algo.*` | ❌ |
+| **WCC Algorithm** | ✅ `gds.wcc` | ✅ `weakly_connected_components.get` | ✅ `algo.wcc` | ❌ |
+| **Community Detection** | ✅ `gds.louvain` | ✅ `community_detection.get` | ✅ `algo.labelPropagation` | ❌ |
+| **Text Similarity** | ✅ `apoc.text.sorensenDiceSimilarity` | ❌ | ✅ `text.jaroWinkler` (FLEX) | ❌ |
+| **In-Memory Mode** | ❌ | ✅ `ANALYTICAL` | ✅ | ✅ |
+| **Versioning** | ❌ | ❌ | ❌ | ✅ (change/commit) |
 
 ---
 
-## Appendix: Full Profiling Logs
+## Import Pipeline Scripts
+
+### 1. Owners Import (326,111 records)
+
+#### Script: `factory_multidb/owners.py`
+
+```python
+def chi_people_importer_factory(base_importer_cls, backend: str):
+    adapter = get_adapter(backend)
+
+    class ChicagoPeopleImporter(TimingProfilerMixin, base_importer_cls):
+        def __init__(self):
+            super().__init__()
+            self.backend = backend
+            self.adapter = adapter
+            self._init_timing_profiler("ChicagoPeopleImporter")
+
+        def _get_person_record_query(self) -> str:
+            upsert = "MERGE" if self.adapter.supports_merge() else "CREATE"
+            
+            if self.adapter.supports_apoc():
+                # Neo4j with APOC text processing
+                return f"""
+                UNWIND $batch as item
+                {upsert} (n:PersonRecord {{id: item.RECORD_ID}})
+                SET n.fullName = apoc.text.capitalizeAll(toLower(trim(
+                    coalesce(item.`Owner First Name`, '') + ' ' +
+                    coalesce(item.`Owner Last Name`, ''))))
+                SET n.source = item.DATA_SOURCE
+                """
+            elif not self.adapter.supports_case():
+                # TuringDB: no CASE, limited expressions
+                return f"""
+                UNWIND $batch as item
+                {upsert} (n:PersonRecord {{id: item.RECORD_ID}})
+                SET n.firstName = item.`Owner First Name`
+                SET n.lastName = item.`Owner Last Name`
+                SET n.source = item.DATA_SOURCE
+                """
+            else:
+                # Memgraph / FalkorDB
+                return f"""
+                UNWIND $batch as item
+                {upsert} (n:PersonRecord {{id: item.RECORD_ID}})
+                SET n.fullName = CASE
+                    WHEN trim(coalesce(item.`Owner First Name`, '') + ' ' +
+                              coalesce(item.`Owner Last Name`, '')) = '' 
+                    THEN NULL
+                    ELSE toLower(trim(coalesce(item.`Owner First Name`, '') + ' ' +
+                                      coalesce(item.`Owner Last Name`, '')))
+                END
+                SET n.source = item.DATA_SOURCE
+                """
+
+        def import_data(self, owners_file: str) -> None:
+            record_count = self.get_csv_size(owners_file)
+            
+            if self.backend == "memgraph":
+                with self._track_step("Switch to ANALYTICAL mode"):
+                    with self._driver.session() as session:
+                        session.run("STORAGE MODE IN_MEMORY_ANALYTICAL;")
+
+            with self._track_step("Set constraints and indexes"):
+                self.set_constraints()
+            
+            with self._track_step("Import PersonRecords", record_count=record_count):
+                self.import_people_records(owners_file)
+            
+            if self.backend == "memgraph":
+                with self._track_step("Switch to TRANSACTIONAL mode"):
+                    with self._driver.session() as session:
+                        session.run("STORAGE MODE IN_MEMORY_TRANSACTIONAL;")
+
+            self._print_timing_summary()
+
+    return ChicagoPeopleImporter
+```
+
+#### Execution Commands
+
+```bash
+python -m factory_multidb.owners --backend neo4j --file owners.csv --batch-size 5000
+python -m factory_multidb.owners --backend memgraph --file owners.csv --batch-size 5000
+python -m factory_multidb.owners --backend falkordb --file owners.csv --batch-size 5000
+python -m factory_multidb.owners --backend turingdb --file owners.csv  # row-by-row
+```
+
+---
+
+### 2. Employees Import (32,400 records)
+
+#### Script: `factory_multidb/employees.py`
+
+```python
+def chi_employees_importer_factory(base_importer_cls, backend: str):
+    adapter = get_adapter(backend)
+
+    class ChicagoEmployeesImporter(TimingProfilerMixin, base_importer_cls):
+        
+        @staticmethod
+        def get_rows(employees_file: str) -> Iterator[Dict[str, Any]]:
+            employees = pd.read_csv(employees_file, low_memory=False)
+            employees['DATA_SOURCE'] = "EMPLOYEES"
+            
+            # Parse "Last, First Middle" format
+            def split_name(name):
+                parts = name.split(',')
+                last = parts[0].strip()
+                rest = parts[1].strip().split(' ') if len(parts) > 1 else []
+                first = rest[0] if len(rest) > 0 else None
+                middle = rest[1] if len(rest) > 1 else None
+                return pd.Series([first, middle, last])
+
+            employees[['Owner First Name', 'Owner Middle Initial', 'Owner Last Name']] = \
+                employees['Name'].apply(split_name)
+            
+            for _, row in employees.iterrows():
+                yield row.to_dict()
+
+    return ChicagoEmployeesImporter
+```
+
+---
+
+### 3. Contracts Import (182,990 records)
+
+#### Script: `factory_multidb/contracts.py`
+
+Three-pass import: ContractRecords → Vendors & Orders → Departments & ContractTypes.
+
+---
+
+### 4. Licenses Import (53,686 records)
+
+#### Script: `factory_multidb/licenses.py`
+
+Six-pass import: LicenseRecords → LicenseTypes → Connect Licenses to Types → Organizations + Addresses → Connect Orgs to Licenses → Connect People to Orgs.
+
+---
+
+## Performance Benchmarks
+
+All benchmarks run with `batch_size=5000` on the same machine. Neo4j 5 Community Edition with GDS + APOC plugins, Memgraph MAGE (latest), FalkorDB (latest). All entity resolution uses WCC (Weakly Connected Components) for fair comparison.
+
+### 1. Owners Import (326,111 records)
+
+| Step | Memgraph | FalkorDB | Neo4j |
+|------|:--------:|:--------:|:-----:|
+| Import PersonRecords | 33.02s (9,875/s) | **25.69s** (12,693/s) | 31.89s (10,225/s) |
+| **Total** | 41.92s | **34.49s** | 40.51s |
+
+**Winner: FalkorDB** — 28% faster than Memgraph on raw node creation. Neo4j close behind.
+
+### 2. Employees Import (32,400 records)
+
+| Step | Memgraph | FalkorDB | Neo4j |
+|------|:--------:|:--------:|:-----:|
+| Import PersonRecords + Departments | 6.68s (4,850/s) | **5.89s** (5,501/s) | 6.50s (4,986/s) |
+| **Total** | 9.03s | **8.27s** | 8.79s |
+
+**Winner: FalkorDB** — all three very close on this smaller dataset.
+
+### 3. Contracts Import (182,990 records × 3 passes)
+
+| Step | Memgraph | FalkorDB | Neo4j |
+|------|:--------:|:--------:|:-----:|
+| Import ContractRecords | 29.62s (6,178/s) | **17.19s** (10,644/s) | 27.05s (6,764/s) |
+| Merge Vendors & Orders | **35.67s** (5,130/s) | 64.62s (2,832/s) | 51.27s (3,569/s) |
+| Merge Depts & ContractTypes | 29.07s (6,294/s) | **18.26s** (10,022/s) | 27.10s (6,752/s) |
+| **Total** | **101.00s** (5,435/s) | 106.53s (5,153/s) | 111.66s (4,916/s) |
+
+**Winner: Memgraph** — the Vendors & Orders merge (heaviest step with multiple MERGEs + relationships) is where Memgraph dominates at nearly 2× FalkorDB's speed. FalkorDB fastest on simpler single-entity passes.
+
+### 4. Licenses Import (53,686 records × 6 passes)
+
+| Step | Memgraph | FalkorDB | Neo4j |
+|------|:--------:|:--------:|:-----:|
+| Import LicenseRecords | 12.98s (4,137/s) | **6.73s** (7,975/s) | 11.96s (4,488/s) |
+| Import LicenseTypes | 12.84s (4,181/s) | **5.13s** (10,458/s) | 11.63s (4,617/s) |
+| Connect Licenses to Types | 12.83s (4,184/s) | **5.85s** (9,178/s) | 11.77s (4,561/s) |
+| Import Orgs + Addresses | 12.86s (4,174/s) | **8.08s** (6,642/s) | 12.38s (4,337/s) |
+| Connect Orgs to Licenses | 12.85s (4,177/s) | **6.72s** (7,983/s) | 11.85s (4,529/s) |
+| Connect People to Orgs | 12.82s (4,188/s) | **7.31s** (7,344/s) | 11.98s (4,483/s) |
+| **Total** | 79.53s (4,050/s) | **42.23s** (7,627/s) | 73.88s (4,360/s) |
+
+**Winner: FalkorDB** — nearly 2× faster than both competitors. Memgraph shows remarkably consistent ~12.8s per step regardless of query complexity.
+
+### Import Summary
+
+| Import Task | Records | Memgraph | FalkorDB | Neo4j |
+|-------------|---------|:--------:|:--------:|:-----:|
+| **Owners** | 326,111 | 33.02s (9,875/s) | **25.69s** (12,693/s) | 31.89s (10,225/s) |
+| **Employees** | 32,400 | 6.68s (4,850/s) | **5.89s** (5,501/s) | 6.50s (4,986/s) |
+| **Contracts** | 548,970 | **101.00s** (5,435/s) | 106.53s (5,153/s) | 111.66s (4,916/s) |
+| **Licenses** | 322,116 | 79.53s (4,050/s) | **42.23s** (7,627/s) | 73.88s (4,360/s) |
+| **Import Total** | 1,229,597 | 220.23s | **180.34s** | 223.93s |
+
+**Overall import winner: FalkorDB** — fastest total import time at 180s vs Memgraph's 220s and Neo4j's 224s. FalkorDB excels at simple node/relationship creation but struggles with complex multi-MERGE queries (Vendors & Orders).
+
+---
+
+## Entity Resolution Pipeline
+
+Entity resolution runs on existing graph data after all imports complete. It clusters PersonRecords into Person entities (and Organizations into OrganizationGroups) based on name similarity.
+
+### Algorithm Standardization
+
+All backends use **Weakly Connected Components (WCC)** for fair benchmarking. WCC is the correct choice for exact name matching because all similarity edges have score=1.0 — there are no weights to differentiate, so Louvain and WCC produce identical clusters on this data.
+
+| Backend | WCC Implementation |
+|---------|-------------------|
+| Neo4j | `gds.wcc.stream()` via GDS library |
+| Memgraph | `weakly_connected_components.get()` via MAGE |
+| FalkorDB | `algo.wcc()` built-in |
+
+### Similarity Edge Creation
+
+All three backends use exact `fullName` match:
+
+```cypher
+MATCH (p1:PersonRecord), (p2:PersonRecord)
+WHERE p1.fullName IS NOT NULL 
+  AND p2.fullName IS NOT NULL
+  AND id(p1) < id(p2)
+  AND p1.fullName = p2.fullName
+MERGE (p1)-[r:IS_SIMILAR_TO]-(p2)
+SET r.score = 1.0
+RETURN count(r) as created
+```
+
+### OOM-Safe Cluster Creation
+
+Neo4j's GDS projects ALL nodes (including isolated ones), assigning every node a `componentId`. Creating 300K+ Person nodes in one transaction exceeded Neo4j's 716 MiB default transaction memory limit. The fix splits cluster creation into two phases:
+
+**Phase 1 — Multi-record clusters only** (bounded, fits in memory):
+```cypher
+MATCH (pr:PersonRecord) WHERE pr.componentId IS NOT NULL
+WITH pr.componentId as cid, collect(pr) as records
+WHERE size(records) > 1
+MERGE (p:Person {clusterId: cid})
+SET p.recordCount = size(records)
+...
+```
+
+**Phase 2 — Singletons in batches** (LIMIT 5000 loop):
+```cypher
+MATCH (pr:PersonRecord)
+WHERE NOT (pr)-[:RECORD_RESOLVED_TO]->()
+WITH pr LIMIT 5000
+CREATE (p:Person {clusterId: 'singleton_' + toString(pr.id), recordCount: 1})
+CREATE (pr)-[:RECORD_RESOLVED_TO]->(p)
+RETURN count(p) as batch_count
+```
+
+This pattern works uniformly across all backends. GDS and FalkorDB's `algo.wcc` assign componentId to every node (singletons caught in Phase 2 via `NOT (pr)-[:RECORD_RESOLVED_TO]->()`), while Memgraph's `project(p)` only includes nodes with edges (unmatched nodes caught via the same check).
+
+### Script: `factory_multidb/batch_people.py`
+
+```python
+def batch_people_factory(base_importer_cls, backend: str):
+    adapter = get_adapter(backend)
+
+    class BatchPeopleProcessor(TimingProfilerMixin, base_importer_cls):
+        
+        def create_similarity_edges(self) -> None:
+            # All backends: exact fullName match (Cartesian product)
+            ...
+
+        def run_clustering(self) -> None:
+            if self.backend == "neo4j":
+                # gds.graph.project → gds.wcc.stream → gds.graph.drop
+                ...
+            elif self.backend == "memgraph":
+                # project(p) → weakly_connected_components.get
+                ...
+            elif self.backend == "falkordb":
+                # algo.wcc with nodeLabels/relationshipTypes
+                ...
+
+        def create_person_clusters(self) -> Tuple[int, int]:
+            # Phase 1: Multi-record clusters (size > 1)
+            # Phase 2: Batched singletons (LIMIT 5000 loop)
+            ...
+
+    return BatchPeopleProcessor
+```
+
+### batch_people Results (358,511 PersonRecords)
+
+| Step | Memgraph | FalkorDB | Neo4j |
+|------|:--------:|:--------:|:-----:|
+| Cleanup | 0.63s | 2.09s | 1.88s |
+| Create similarity edges | **0.67s** (533,685/s) | 2.54s (141,099/s) | 1.37s (262,386/s) |
+| Run WCC clustering | **0.76s** | 2.08s | 1.65s |
+| Create Person clusters | **2.08s** | 2.69s | 3.75s |
+| **Total** | **4.21s** | 9.42s | 8.66s |
+
+### batch_people Entity Metrics
+
+| Metric | Memgraph | FalkorDB | Neo4j |
+|--------|:--------:|:--------:|:-----:|
+| Records in graph | 358,511 | 358,511 | 358,511 |
+| Similarity edges | 176,532 | 177,343 | 177,403 |
+| Multi-record clusters | 50,996 | 51,117 | 51,134 |
+| Singletons | 226,093 | 225,661 | 225,615 |
+| **Total entities** | **277,089** | **276,778** | **276,749** |
+
+Edge counts and cluster totals are nearly identical. Small differences (~800 edges, ~300 entities) are from case sensitivity in name normalization: Neo4j uses `apoc.text.capitalizeAll(toLower(...))` while Memgraph/FalkorDB use `toLower(trim(...))`.
+
+**Winner: Memgraph** — 2× faster overall, dominating every step. Similarity edge creation is 4× faster than FalkorDB and 2× faster than Neo4j.
+
+### batch_orgs Results (50,585 Organizations)
+
+| Step | Memgraph | FalkorDB | Neo4j |
+|------|:--------:|:--------:|:-----:|
+| Cleanup | 0.23s | 0.52s | 1.00s |
+| Normalize names | **0.07s** (714,910/s) | 0.26s (195,735/s) | 0.67s (75,662/s) |
+| Create similarity edges | **0.08s** (620,224/s) | 0.09s (546,811/s) | 0.12s (419,863/s) |
+| Run WCC clustering | **0.07s** | 0.67s | 0.36s |
+| Create OrgGroup clusters | 0.57s | **0.48s** | 0.61s |
+| **Total** | **1.40s** | 2.07s | 2.79s |
+
+### batch_orgs Entity Metrics
+
+| Metric | Memgraph | FalkorDB | Neo4j |
+|--------|:--------:|:--------:|:-----:|
+| Records in graph | 50,585 | 50,585 | 50,585 |
+| Similarity edges | 1,018 | 1,023 | 1,018 |
+| Multi-record clusters | 889 | 892 | 889 |
+| Singletons | 48,744 | 48,737 | 48,744 |
+
+Neo4j and Memgraph produce identical results. FalkorDB has 5 extra edges and 3 extra clusters — likely from subtle name normalization differences.
+
+**Winner: Memgraph** — 2× faster than Neo4j, with WCC clustering completing in 70ms.
+
+### Entity Resolution Summary
+
+| Task | Memgraph | FalkorDB | Neo4j |
+|------|:--------:|:--------:|:-----:|
+| **batch_people** (358K records) | **4.21s** | 9.42s | 8.66s |
+| **batch_orgs** (50K records) | **1.40s** | 2.07s | 2.79s |
+| **Clustering Total** | **5.61s** | 11.49s | 11.45s |
+
+**Overall clustering winner: Memgraph** — 2× faster than both Neo4j and FalkorDB across all entity resolution tasks.
+
+---
+
+## Full Pipeline Summary
+
+| Phase | Memgraph | FalkorDB | Neo4j |
+|-------|:--------:|:--------:|:-----:|
+| **Import (4 datasets)** | 220.23s | **180.34s** | 223.93s |
+| **Entity Resolution (2 tasks)** | **5.61s** | 11.49s | 11.45s |
+| **Grand Total** | 225.84s | **191.83s** | 235.38s |
+
+FalkorDB wins on total pipeline time thanks to its import speed advantage, despite being 2× slower on clustering. Memgraph dominates entity resolution. Neo4j is consistent across both phases but doesn't lead either.
+
+---
+
+## Backend-Specific Quirks & Workarounds
+
+### Neo4j
+
+**1. GDS Graph Projection Includes All Nodes**
+```
+# gds.graph.project projects ALL nodes with the given label, including isolated ones
+# This means GDS WCC assigns every node a componentId (even singletons)
+# Solution: Split cluster creation into multi-record + batched singletons
+```
+
+**2. Transaction Memory Limit**
+```
+# Default: 716.8 MiB per transaction
+# Creating 300K+ nodes in one transaction → OOM
+# Solution: Batch singletons with LIMIT 5000 loop
+```
+
+**3. Deprecated `id()` Function**
+```
+# Neo4j 5.x deprecates id() in favor of elementId()
+# Still works but emits warnings in logs
+```
 
 ### Memgraph
 
+**1. Constraints ≠ Indexes**
+```python
+# WRONG: Constraint alone doesn't create index
+self.adapter.unique_constraint("PersonRecord", "id", "person_record_id")
+
+# CORRECT: Must create both
+queries = [
+    self.adapter.unique_constraint("PersonRecord", "id", "person_record_id"),
+    self.adapter.index("PersonRecord", "id"),  # Explicit index required!
+]
 ```
-OWNERS (326,111 records)
-  Switch to ANALYTICAL mode ........  0.01s
-  Set constraints and indexes ......  0.05s
-  Import PersonRecords ............. 32.14s   326,111 rec   10,145/s
-  Switch to TRANSACTIONAL mode .....  0.00s
-  TOTAL ............................ 40.9s
 
-EMPLOYEES (32,400 records)
-  Import PersonRecords + Depts .....  6.53s    32,400 rec    4,962/s
-  TOTAL ............................  9.4s
+**2. ANALYTICAL Mode for Bulk Imports**
+```cypher
+-- Switch to analytical mode (no ACID, but faster)
+STORAGE MODE IN_MEMORY_ANALYTICAL;
 
-CONTRACTS (182,990 records)
-  Import ContractRecords ........... 28.47s   182,990 rec    6,427/s
-  Merge Vendors and Orders ......... 35.10s   182,990 rec    5,214/s
-  Merge Depts and ContractTypes .... 28.66s   182,990 rec    6,385/s
-  TOTAL ............................ 99.0s
+-- ... bulk imports ...
 
-LICENSES (53,686 records)
-  Import LicenseRecords ............ 13.03s    53,686 rec    4,120/s
-  Connect Orgs to Licenses ......... 12.97s    53,686 rec    4,139/s
-  Connect People to Orgs ........... 12.76s    53,686 rec    4,208/s
-  TOTAL ............................ 80.4s
+-- Switch back to transactional mode
+STORAGE MODE IN_MEMORY_TRANSACTIONAL;
+```
+
+**3. MAGE Procedure Syntax**
+```cypher
+-- CORRECT: Use project(p) with path variable
+MATCH p = (a:PersonRecord)-[e:IS_SIMILAR_TO]-(b:PersonRecord)
+WITH project(p) AS subgraph
+CALL weakly_connected_components.get(subgraph)
+YIELD node, component_id
+
+-- IMPORTANT: project(p) only includes nodes WITH edges
+-- Isolated nodes are excluded → must handle singletons separately
 ```
 
 ### FalkorDB
 
-```
-OWNERS (326,111 records)
-  Set constraints and indexes ......  0.01s
-  Import PersonRecords ............. 25.76s   326,111 rec   12,660/s
-  TOTAL ............................ 35.0s
+**1. No Parameterized UNWIND**
+```python
+# FalkorDB doesn't support $batch parameter
+# Must inline data into query string
 
-EMPLOYEES (32,400 records)
-  Set constraints and indexes ......  0.01s
-  Import PersonRecords + Depts .....  5.93s    32,400 rec    5,464/s
-  TOTAL ............................  8.9s
-
-CONTRACTS (182,990 records)
-  Set constraints and indexes ......  0.01s
-  Import ContractRecords ........... 16.86s   182,990 rec   10,854/s
-  Merge Vendors and Orders ......... 65.79s   182,990 rec    2,781/s
-  Merge Depts and ContractTypes .... 17.71s   182,990 rec   10,331/s
-  TOTAL ........................... 107.1s
-
-LICENSES (53,686 records)
-  Set constraints and indexes ......  0.08s
-  Import LicenseRecords ............  6.48s    53,686 rec    8,279/s
-  Import LicenseTypes ..............  5.13s    53,686 rec   10,473/s
-  Connect Licenses to Types ........  5.81s    53,686 rec    9,247/s
-  Import Orgs + Addresses ..........  7.85s    53,686 rec    6,843/s
-  Connect Orgs to Licenses .........  6.72s    53,686 rec    7,995/s
-  Connect People to Orgs ...........  7.09s    53,686 rec    7,571/s
-  TOTAL ............................ 42.0s
+def _build_inline_query(self, query: str, batch: list) -> str:
+    batch_literal = self._to_cypher_list(batch)
+    return query.replace("$batch", batch_literal)
 ```
 
-### Neo4j
+**2. FLEX Library Required for Text Functions**
+```bash
+# text.jaroWinkler requires FLEX extension
+# Falls back to exact match if not installed
+docker exec falkordb redis-cli GRAPH.CONFIG SET FLEX_ENABLED true
+```
+
+**3. algo.wcc Projects All Nodes**
+```
+# Similar to Neo4j GDS: assigns componentId to every node
+# Single-member "clusters" are caught by the batched singleton Phase 2
+```
+
+### TuringDB
+
+**1. No UNWIND Support**
+```python
+# TuringDB executes row-by-row
+# The importer strips UNWIND and inlines values per row
+```
+
+**2. No CASE Expressions**
+```python
+# Compute fullName in Python instead of Cypher
+```
+
+**3. Type Strictness**
+```
+# Cannot mix Int64 and String for same property
+Error: types 'Int64' and 'String' are incompatible
+Solution: Ensure consistent types OR clean database before import
+```
+
+**4. Change/Commit Workflow**
+```python
+# All mutations require change/commit cycle
+change = self.new_change()
+self.checkout(change=change)
+self._client.query("CREATE INDEX ON :PersonRecord(id)")
+self._client.query("COMMIT")
+self._client.query("CHANGE SUBMIT")
+self.checkout()  # Back to main
+```
+
+**5. No Graph Algorithms**
+```python
+# Must use NetworkX fallback for clustering
+import networkx as nx
+from networkx.algorithms.community import louvain_communities
+```
+
+---
+
+## Recommendations
+
+### When to Use Each Database
+
+| Use Case | Recommended | Reason |
+|----------|-------------|--------|
+| **Fastest total pipeline** | FalkorDB | Best import speed, adequate clustering |
+| **Entity resolution / algorithms** | Memgraph | 2× faster clustering, MAGE library |
+| **Complex multi-MERGE imports** | Memgraph | Strongest on relationship-heavy queries |
+| **Simple bulk node creation** | FalkorDB | 12K+ rec/s on simple imports |
+| **Production workloads** | Neo4j | Mature, enterprise features, GDS |
+| **Data versioning** | TuringDB | Built-in change/commit |
+| **Rapid prototyping** | Memgraph | Fast, in-memory, easy setup |
+
+### Performance Optimization Tips
+
+1. **Neo4j:**
+   - Increase transaction memory limit for large cluster creation operations
+   - Use batched operations (LIMIT loop) for 100K+ node creation
+   - GDS graph projection is expensive — drop projections after use
+
+2. **Memgraph:**
+   - Use `STORAGE MODE IN_MEMORY_ANALYTICAL` for bulk imports
+   - Create explicit indexes (constraints don't auto-create them)
+   - Batch size 5000+ for best throughput
+
+3. **FalkorDB:**
+   - Fastest on simple node/relationship creation
+   - Performance degrades on complex multi-MERGE queries (Vendors & Orders: 2,832/s vs Memgraph's 5,130/s)
+   - Install FLEX extension for text similarity functions
+
+4. **TuringDB:**
+   - Only use for small datasets or when versioning is critical
+   - Pre-compute derived fields in Python
+   - Be very careful about type consistency
+
+### Entity Resolution Strategy
+
+For production entity resolution with WCC:
+
+1. **Memgraph:** MAGE WCC — fastest option (4.21s for 358K records)
+2. **Neo4j:** GDS WCC + batched cluster creation (8.66s for 358K records)
+3. **FalkorDB:** Built-in algo.wcc (9.42s for 358K records)
+4. **TuringDB:** Export to NetworkX, cluster externally, import results
+
+With fuzzy matching (Jaro-Winkler, Sorensen-Dice), the similarity graph would be denser and Louvain would produce different (potentially better) clusters than WCC. For exact name matching, WCC and Louvain converge to identical results.
+
+---
+
+## Appendix: Raw Benchmark Numbers
 
 ```
-OWNERS (326,111 records)
-  Set constraints and indexes ......  0.05s
-  Import PersonRecords ............. 31.81s   326,111 rec   10,253/s
-  TOTAL ............................ 41.1s
+=== OWNERS IMPORT (326,111 records, batch_size=5000) ===
+Memgraph:  33.02s |  9,875 rec/s
+FalkorDB:  25.69s | 12,693 rec/s  ← fastest
+Neo4j:     31.89s | 10,225 rec/s
 
-EMPLOYEES (32,400 records)
-  Import PersonRecords + Depts .....  6.71s    32,400 rec    4,831/s
-  TOTAL ............................  9.6s
+=== EMPLOYEES IMPORT (32,400 records, batch_size=5000) ===
+Memgraph:   6.68s |  4,850 rec/s
+FalkorDB:   5.89s |  5,501 rec/s  ← fastest
+Neo4j:      6.50s |  4,986 rec/s
 
-CONTRACTS (182,990 records)
-  Import ContractRecords ........... 26.59s   182,990 rec    6,882/s
-  Merge Vendors and Orders ......... 49.70s   182,990 rec    3,682/s
-  Merge Depts and ContractTypes .... 26.87s   182,990 rec    6,810/s
-  TOTAL ........................... 110.0s
+=== CONTRACTS IMPORT (182,990 records × 3 passes, batch_size=5000) ===
+                    Total    ContractRecords   Vendors/Orders    Depts/Types
+Memgraph:           101.00s  29.62s (6,178/s)  35.67s (5,130/s)  29.07s (6,294/s)  ← fastest total
+FalkorDB:           106.53s  17.19s (10,644/s) 64.62s (2,832/s)  18.26s (10,022/s)
+Neo4j:              111.66s  27.05s (6,764/s)  51.27s (3,569/s)  27.10s (6,752/s)
 
-LICENSES (53,686 records)
-  Import LicenseRecords ............ 11.60s    53,686 rec    4,627/s
-  Import Orgs + Addresses .......... 12.03s    53,686 rec    4,462/s
-  Connect Orgs to Licenses ......... 11.54s    53,686 rec    4,652/s
-  Connect People to Orgs ........... 11.61s    53,686 rec    4,625/s
-  TOTAL ............................ 72.4s
+=== LICENSES IMPORT (53,686 records × 6 passes, batch_size=5000) ===
+Memgraph:   79.53s |  4,050 rec/s
+FalkorDB:   42.23s |  7,627 rec/s  ← fastest
+Neo4j:      73.88s |  4,360 rec/s
+
+=== ENTITY RESOLUTION - PEOPLE (358,511 PersonRecords, WCC) ===
+                    Edges        Clustering   Clusters     Total
+Memgraph:           0.67s        0.76s        2.08s        4.21s   ← fastest
+FalkorDB:           2.54s        2.08s        2.69s        9.42s
+Neo4j:              1.37s        1.65s        3.75s        8.66s
+
+=== ENTITY RESOLUTION - ORGS (50,585 Organizations, WCC) ===
+                    Normalize    Edges        Clustering   Clusters   Total
+Memgraph:           0.07s        0.08s        0.07s        0.57s      1.40s  ← fastest
+FalkorDB:           0.26s        0.09s        0.67s        0.48s      2.07s
+Neo4j:              0.67s        0.12s        0.36s        0.61s      2.79s
+
+=== CLUSTER COUNTS (consistent across backends) ===
+People:  ~51,000 multi-record clusters + ~226,000 singletons = ~277,000 total entities
+Orgs:    ~889 multi-record clusters + ~48,744 singletons = ~49,633 total entities
+
+=== GRAND TOTAL ===
+Memgraph:  225.84s (import: 220.23s + clustering: 5.61s)
+FalkorDB:  191.83s (import: 180.34s + clustering: 11.49s)  ← fastest overall
+Neo4j:     235.38s (import: 223.93s + clustering: 11.45s)
 ```
