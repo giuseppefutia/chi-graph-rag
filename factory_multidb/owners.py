@@ -1,12 +1,30 @@
+"""
+Chicago Owners (Business Owners) Importer - Profiled Multi-DB Version
+
+File: factory_multidb/owners.py
+
+Tracks import timing across all supported backends:
+- Neo4j
+- Memgraph  
+- TuringDB
+- FalkorDB
+
+Outputs a comparison-friendly summary with duration and throughput.
+
+Usage:
+    python -m factory_multidb.owners --backend memgraph --file owners.csv
+"""
+
 import logging
 from typing import Iterator, Dict, Any
 
 from util.backend_adapter import get_adapter, BackendAdapter
+from profilers.timing_profiler import TimingProfilerMixin
 
 
-def chi_people_importer_factory(base_importer_cls, backend: str):
+def chi_people_importer_factory_profiled(base_importer_cls, backend: str):
     """
-    Factory function that creates a ChicagoPeopleImporter class
+    Factory function that creates a profiled ChicagoPeopleImporter class
     configured for the specified backend.
     
     Args:
@@ -14,21 +32,28 @@ def chi_people_importer_factory(base_importer_cls, backend: str):
         backend: Backend identifier ('neo4j', 'memgraph', 'turingdb', 'falkordb')
     
     Returns:
-        ChicagoPeopleImporter class configured for the backend
+        ChicagoPeopleImporter class configured for the backend with timing profiling
     """
     
     adapter = get_adapter(backend)
 
-    class ChicagoPeopleImporter(base_importer_cls):
+    class ChicagoPeopleImporter(TimingProfilerMixin, base_importer_cls):
         """
-        Importer for Chicago business owner data.
+        Profiled importer for Chicago business owner data.
         Supports multiple CSV files and all graph database backends.
+        Includes timing profiling for cross-backend comparison.
+        
+        Note: batch_size is set via CLI (--batch-size) or defaults per backend.
         """
         
         def __init__(self):
             super().__init__()
             self.backend = backend
             self.adapter: BackendAdapter = adapter
+            # batch_size inherited from base class, overridden by CLI if provided
+            
+            # Initialize timing profiler
+            self._init_timing_profiler("ChicagoPeopleImporter")
 
         # =====================================================================
         # CSV Reading Utilities
@@ -41,10 +66,7 @@ def chi_people_importer_factory(base_importer_cls, backend: str):
 
         @staticmethod
         def _read_csv(file_path: str) -> Iterator[Dict[str, Any]]:
-            """
-            Read a CSV file and yield rows as dictionaries.
-            Handles NaN values and adds metadata.
-            """
+            """Read a CSV file and yield rows as dictionaries."""
             import numpy as np
             import pandas as pd
             
@@ -90,6 +112,65 @@ def chi_people_importer_factory(base_importer_cls, backend: str):
                 yield row.to_dict()
 
         # =====================================================================
+        # FalkorDB Data Preparation
+        # =====================================================================
+
+        @staticmethod
+        def _build_full_name(row: dict) -> str:
+            """Build full name from name components. Returns lowercase or None."""
+            parts = [
+                row.get('Owner First Name', '') or '',
+                row.get('Owner Middle Initial', '') or '',
+                row.get('Owner Last Name', '') or '',
+            ]
+            name = ' '.join(p.strip() for p in parts if p.strip())
+            return name.lower() if name else None
+
+        @staticmethod
+        def _prepare_owner_rows_falkordb(owners_file: str) -> Iterator[Dict[str, Any]]:
+            """
+            Prepare owner rows for FalkorDB parameterized queries.
+            Yields {record_id, props} dicts with pre-computed fullName.
+            """
+            for row in ChicagoPeopleImporter.get_owner_rows(owners_file):
+                yield {
+                    'record_id': row['RECORD_ID'],
+                    'props': {
+                        'firstName': row.get('Owner First Name'),
+                        'lastName': row.get('Owner Last Name'),
+                        'middleName': row.get('Owner Middle Initial'),
+                        'fullName': ChicagoPeopleImporter._build_full_name(row),
+                        'source': row.get('DATA_SOURCE'),
+                        'employerId': row.get('Account Number'),
+                        'title': row.get('Title'),
+                    },
+                }
+
+        @staticmethod
+        def _prepare_property_rows_falkordb(properties_file: str) -> Iterator[Dict[str, Any]]:
+            """Prepare property rows for FalkorDB parameterized queries."""
+            for row in ChicagoPeopleImporter.get_property_rows(properties_file):
+                yield {
+                    'property_id': row['PROPERTY_ID'],
+                    'props': {
+                        'address': row.get('Address'),
+                        'accountNumber': row.get('Account Number'),
+                        'propertyClass': row.get('Property Class'),
+                        'source': row.get('DATA_SOURCE'),
+                    },
+                }
+
+        @staticmethod
+        def _prepare_ownership_rows_falkordb(owners_file: str) -> Iterator[Dict[str, Any]]:
+            """Prepare ownership relationship rows for FalkorDB parameterized queries."""
+            for row in ChicagoPeopleImporter.get_owner_rows(owners_file):
+                account = row.get('Account Number')
+                if account is not None:
+                    yield {
+                        'account_number': account,
+                    }
+
+        # =====================================================================
         # Constraints and Indexes (Backend-Aware)
         # =====================================================================
         
@@ -102,6 +183,13 @@ def chi_people_importer_factory(base_importer_cls, backend: str):
                 self.adapter.index("PersonRecord", "componentId", "person_record_component_id"),
                 self.adapter.index("PersonRecord", "employerId", "person_record_employer_id"),
             ]
+            
+            # Memgraph: constraints don't create indexes, so add them explicitly
+            if self.backend == "memgraph":
+                queries.extend([
+                    self.adapter.index("Person", "clusterId"),
+                    self.adapter.index("PersonRecord", "id"),
+                ])
             
             # Add fulltext index if supported
             if self.adapter.supports_fulltext():
@@ -125,6 +213,13 @@ def chi_people_importer_factory(base_importer_cls, backend: str):
         def _execute_schema_queries(self, queries: list) -> None:
             """Execute schema modification queries based on backend type."""
             
+            # Filter out empty queries (e.g., TuringDB returns "" for unsupported ops)
+            queries = [q for q in queries if q and q.strip()]
+            
+            if not queries:
+                logging.info("No schema queries to execute for this backend.")
+                return
+
             if self.backend == "turingdb":
                 # TuringDB needs change/commit for schema changes
                 try:
@@ -141,9 +236,18 @@ def chi_people_importer_factory(base_importer_cls, backend: str):
                 except Exception as e:
                     logging.error(f"Schema setup failed: {e}")
                     
-            elif self.backend in ("neo4j", "memgraph"):
-                # Bolt-based backends
+            elif self.backend == "neo4j":
+                # Neo4j with database parameter
                 with self._driver.session(database=getattr(self, '_database', None)) as session:
+                    for query in queries:
+                        try:
+                            session.run(query)
+                        except Exception as e:
+                            logging.warning(f"Schema query failed (may already exist): {e}")
+
+            elif self.backend == "memgraph":
+                # Memgraph - no database parameter
+                with self._driver.session() as session:
                     for query in queries:
                         try:
                             session.run(query)
@@ -162,17 +266,19 @@ def chi_people_importer_factory(base_importer_cls, backend: str):
         # Import Queries (Backend-Aware)
         # =====================================================================
         
+        def _merge_or_create(self) -> str:
+            """Return MERGE or CREATE based on backend support."""
+            return "MERGE" if self.adapter.supports_merge() else "CREATE"
+
         def _get_person_record_query(self) -> str:
-            """
-            Generate the person record import query.
-            Uses backend adapter for text processing functions.
-            """
+            """Generate the person record import query."""
+            upsert = self._merge_or_create()
             
             if self.adapter.supports_apoc():
                 # Neo4j with APOC
-                return """
+                return f"""
                 UNWIND $batch as item
-                MERGE (n:PersonRecord {id: item.RECORD_ID})
+                {upsert} (n:PersonRecord {{id: item.RECORD_ID}})
                 SET n.firstName = coalesce(item.`Owner First Name`, NULL)
                 SET n.lastName = coalesce(item.`Owner Last Name`, NULL)
                 SET n.middleName = coalesce(item.`Owner Middle Initial`, NULL)
@@ -192,11 +298,23 @@ def chi_people_importer_factory(base_importer_cls, backend: str):
                 SET n.employerId = item.`Account Number`
                 SET n.title = item.Title
                 """
-            else:
-                # Fallback for other backends (no APOC)
-                return """
+            elif not self.adapter.supports_case():
+                # TuringDB: no CASE, no MERGE, limited SET expressions
+                return f"""
                 UNWIND $batch as item
-                MERGE (n:PersonRecord {id: item.RECORD_ID})
+                {upsert} (n:PersonRecord {{id: item.RECORD_ID}})
+                SET n.firstName = item.`Owner First Name`
+                SET n.lastName = item.`Owner Last Name`
+                SET n.middleName = item.`Owner Middle Initial`
+                SET n.source = item.DATA_SOURCE
+                SET n.employerId = item.`Account Number`
+                SET n.title = item.Title
+                """
+            else:
+                # Memgraph (no APOC but supports CASE)
+                return f"""
+                UNWIND $batch as item
+                {upsert} (n:PersonRecord {{id: item.RECORD_ID}})
                 SET n.firstName = coalesce(item.`Owner First Name`, NULL)
                 SET n.lastName = coalesce(item.`Owner Last Name`, NULL)
                 SET n.middleName = coalesce(item.`Owner Middle Initial`, NULL)
@@ -215,23 +333,50 @@ def chi_people_importer_factory(base_importer_cls, backend: str):
                 SET n.title = item.Title
                 """
 
+        def _get_person_record_query_falkordb(self) -> str:
+            """FalkorDB: parameterized query with SET += for person records."""
+            return """
+            UNWIND $batch AS item
+            MERGE (n:PersonRecord {id: item.record_id})
+            SET n += item.props
+            """
+
         def _get_property_query(self) -> str:
             """Generate the property import query."""
-            return """
+            upsert = self._merge_or_create()
+            return f"""
             UNWIND $batch as item
-            MERGE (p:Property {id: item.PROPERTY_ID})
+            {upsert} (p:Property {{id: item.PROPERTY_ID}})
             SET p.address = item.Address
             SET p.accountNumber = item.`Account Number`
             SET p.propertyClass = item.`Property Class`
             SET p.source = item.DATA_SOURCE
             """
 
+        def _get_property_query_falkordb(self) -> str:
+            """FalkorDB: parameterized query with SET += for properties."""
+            return """
+            UNWIND $batch AS item
+            MERGE (p:Property {id: item.property_id})
+            SET p += item.props
+            """
+
         def _get_ownership_relationship_query(self) -> str:
             """Generate the ownership relationship query."""
-            return """
+            upsert = self._merge_or_create()
+            return f"""
             UNWIND $batch as item
-            MATCH (person:PersonRecord {employerId: item.`Account Number`})
-            MATCH (prop:Property {accountNumber: item.`Account Number`})
+            MATCH (person:PersonRecord {{employerId: item.`Account Number`}})
+            MATCH (prop:Property {{accountNumber: item.`Account Number`}})
+            {upsert} (person)-[:OWNS]->(prop)
+            """
+
+        def _get_ownership_relationship_query_falkordb(self) -> str:
+            """FalkorDB: parameterized query for ownership relationships."""
+            return """
+            UNWIND $batch AS item
+            MATCH (person:PersonRecord {employerId: item.account_number})
+            MATCH (prop:Property {accountNumber: item.account_number})
             MERGE (person)-[:OWNS]->(prop)
             """
 
@@ -239,52 +384,88 @@ def chi_people_importer_factory(base_importer_cls, backend: str):
         # Import Methods
         # =====================================================================
         
-        def import_people_records(self, owners_file: str) -> None:
-            """Import person records from owners CSV."""
+        def import_people_records(self, owners_file: str) -> int:
+            """Import person records from owners CSV. Returns record count."""
             logging.info("Importing person records...")
             
-            query = self._get_person_record_query()
             size = self.get_csv_size(owners_file)
             
-            self.batch_store(query, self.get_owner_rows(owners_file), size=size)
+            if self.backend == "falkordb":
+                query = self._get_person_record_query_falkordb()
+                self.batch_store(query, self._prepare_owner_rows_falkordb(owners_file), size=size)
+            else:
+                query = self._get_person_record_query()
+                self.batch_store(query, self.get_owner_rows(owners_file), size=size)
+            
+            return size
 
-        def import_properties(self, properties_file: str) -> None:
-            """Import property records from properties CSV."""
+        def import_properties(self, properties_file: str) -> int:
+            """Import property records from properties CSV. Returns record count."""
             logging.info("Importing property records...")
             
-            query = self._get_property_query()
             size = self.get_csv_size(properties_file)
             
-            self.batch_store(query, self.get_property_rows(properties_file), size=size)
+            if self.backend == "falkordb":
+                query = self._get_property_query_falkordb()
+                self.batch_store(query, self._prepare_property_rows_falkordb(properties_file), size=size)
+            else:
+                query = self._get_property_query()
+                self.batch_store(query, self.get_property_rows(properties_file), size=size)
+            
+            return size
 
-        def import_ownership_relationships(self, owners_file: str) -> None:
-            """Create ownership relationships between people and properties."""
+        def import_ownership_relationships(self, owners_file: str) -> int:
+            """Create ownership relationships. Returns record count."""
             logging.info("Creating ownership relationships...")
             
-            query = self._get_ownership_relationship_query()
             size = self.get_csv_size(owners_file)
             
-            self.batch_store(query, self.get_owner_rows(owners_file), size=size)
+            if self.backend == "falkordb":
+                query = self._get_ownership_relationship_query_falkordb()
+                self.batch_store(query, self._prepare_ownership_rows_falkordb(owners_file), size=size)
+            else:
+                query = self._get_ownership_relationship_query()
+                self.batch_store(query, self.get_owner_rows(owners_file), size=size)
+            
+            return size
 
         # =====================================================================
-        # Main Entry Points
+        # Main Entry Points (with Profiling)
         # =====================================================================
         
         def import_data(self, owners_file: str) -> None:
             """
-            Main import method.
+            Main import method with timing profiling.
             
             Args:
                 owners_file: Path to owners CSV file
             """
-            # Setup schema
-            logging.info(f"Setting up schema for {self.backend}...")
-            self.set_constraints()
+            # Get record count upfront for profiling
+            record_count = self.get_csv_size(owners_file)
             
-            # Import owners/people
-            self.import_people_records(owners_file)
+            # STEP 1: Switch to analytical mode (Memgraph)
+            if self.backend == "memgraph":
+                with self._track_step("Switch to ANALYTICAL mode"):
+                    with self._driver.session() as session:
+                        session.run("STORAGE MODE IN_MEMORY_ANALYTICAL;")
+
+            # STEP 2: Setup schema
+            with self._track_step("Set constraints and indexes"):
+                logging.info(f"Setting up schema for {self.backend}...")
+                self.set_constraints()
             
-            logging.info("Import completed successfully!")
+            # STEP 3: Import person records
+            with self._track_step("Import PersonRecords", record_count=record_count):
+                self.import_people_records(owners_file)
+            
+            # STEP 4: Switch back to transactional mode (Memgraph)
+            if self.backend == "memgraph":
+                with self._track_step("Switch to TRANSACTIONAL mode"):
+                    with self._driver.session() as session:
+                        session.run("STORAGE MODE IN_MEMORY_TRANSACTIONAL;")
+
+            # Print timing summary
+            self._print_timing_summary()
 
         def apply_updates(self) -> None:
             """Apply incremental updates (for updater pattern)."""
@@ -303,8 +484,8 @@ if __name__ == '__main__':
     from util.cli_entry import run_backend_importer
 
     run_backend_importer(
-        chi_people_importer_factory,
-        description="Run Chicago People Importer with selected backend.",
+        chi_people_importer_factory_profiled,
+        description="Run Chicago People Importer (PROFILED) with selected backend.",
         file_help="Path to the Business Owners CSV file",
         default_base_path="./data/"
     )

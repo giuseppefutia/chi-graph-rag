@@ -101,51 +101,49 @@ class TuringDBBaseImporter(TuringDB):
     Batch importer for TuringDB.
     TuringDB uses a versioning system with changes/commits.
     
-    Note: Uses inline data in queries as TuringDB may not support 
-    parameterized UNWIND with complex objects.
+    IMPORTANT: TuringDB does NOT support UNWIND or list literals.
+    This importer executes individual queries per row, replacing
+    'row.property' references with inlined values.
+    
+    Accepts the same UNWIND-style queries as other importers for API
+    consistency, but strips the UNWIND and executes the body per row.
     """
     
     def __init__(self):
         super().__init__()
-        self.batch_size = 500  # Smaller batches for inline queries
+        self.batch_size = 500
 
     def batch_store(self, query: str, generator: Iterable, size: int = None, 
                     auto_commit: bool = True, **kwargs):
         """
         Batch store data into TuringDB.
         
+        Accepts UNWIND-style queries for compatibility with other importers,
+        but executes them row-by-row with inlined values.
+        
         Args:
-            query: Cypher query with $batch parameter (use UNWIND $batch AS row)
+            query: Cypher query (UNWIND $batch AS row ... or direct per-row query)
             generator: Iterable of data dictionaries
             size: Total size for progress bar
             auto_commit: If True, creates a change, loads data, and commits automatically
         """
-        def batched(iterable, n):
-            it = iter(iterable)
-            while batch := list(islice(it, n)):
-                yield batch
-
         try:
             # TuringDB requires change/commit workflow
             if auto_commit:
                 change = self.new_change()
                 self.checkout(change=change)
 
-            batches = batched(generator, self.batch_size)
+            # Extract the query body after UNWIND ... AS <var>
+            query_body, row_var = self._extract_unwind_body(query)
 
             if size:
-                total_batches = (size + self.batch_size - 1) // self.batch_size
-                batches = tqdm(batches, total=total_batches, desc="Loading data into TuringDB...")
+                items = tqdm(generator, total=size, desc="Loading data into TuringDB...")
             else:
-                batches = tqdm(batches, desc="Loading data into TuringDB...")
+                items = tqdm(generator, desc="Loading data into TuringDB...")
 
-            for batch in batches:
-                if not batch:
-                    continue
-                # TuringDB query execution
-                # Note: Parameter passing may vary - check TuringDB SDK docs
-                batch_query = self._build_batch_query(query, batch)
-                self._client.query(batch_query)
+            for row in items:
+                row_query = self._inline_row(query_body, row, row_var)
+                self._client.query(row_query)
 
             if auto_commit:
                 self._client.query("COMMIT")
@@ -160,36 +158,64 @@ class TuringDBBaseImporter(TuringDB):
                 except:
                     pass
 
-    def _build_batch_query(self, query: str, batch: list) -> str:
+    def _extract_unwind_body(self, query: str):
         """
-        Build a query with inlined batch data.
-        TuringDB may not support parameterized batch queries the same way Neo4j does.
-        """
-        # Convert batch to Cypher literal format
-        batch_literal = self._to_cypher_list(batch)
+        Extract the body of an UNWIND query and the row variable name.
         
-        # Replace $batch with literal
-        if "$batch" in query or "{batch}" in query:
-            modified_query = query.replace("$batch", batch_literal).replace("{batch}", batch_literal)
-            return modified_query
-        return query
+        Input:  'UNWIND $batch AS row CREATE (p:Person {name: row.name})'
+        Output: ('CREATE (p:Person {name: row.name})', 'row')
+        
+        If no UNWIND is present, returns the query as-is with 'item' as default.
+        """
+        import re
+        
+        # Match: UNWIND <anything> AS <variable>
+        pattern = r'(?i)\s*UNWIND\s+\S+\s+AS\s+(\w+)\s*'
+        match = re.match(pattern, query.strip())
+        
+        if match:
+            row_var = match.group(1)
+            body = query.strip()[match.end():]
+            return body, row_var
+        
+        return query, "item"
 
-    def _to_cypher_list(self, data: list) -> str:
-        """Convert a Python list of dicts to a Cypher list literal."""
-        items = [self._to_cypher_map(item) for item in data]
-        return "[" + ", ".join(items) + "]"
+    def _inline_row(self, query_body: str, row: dict, row_var: str) -> str:
+        """
+        Replace all 'row_var.key' and 'row_var.`key`' references in the query
+        with the actual inlined values from the row dict.
+        """
+        import re
+        result = query_body
 
-    def _to_cypher_map(self, data: dict) -> str:
-        """Convert a Python dict to a Cypher map literal."""
-        pairs = []
-        for key, value in data.items():
-            if " " in key or "-" in key or not key.isidentifier():
-                cypher_key = f"`{key}`"
-            else:
-                cypher_key = key
-            cypher_value = self._to_cypher_value(value)
-            pairs.append(f"{cypher_key}: {cypher_value}")
-        return "{" + ", ".join(pairs) + "}"
+        # First handle backtick-quoted keys: row.`Key With Spaces`
+        def replace_backtick(match):
+            key = match.group(1)
+            if key in row:
+                return self._to_cypher_value(row[key])
+            return match.group(0)  # Leave unchanged if key not found
+
+        result = re.sub(
+            rf'{re.escape(row_var)}\.`([^`]+)`',
+            replace_backtick,
+            result
+        )
+
+        # Then handle regular keys: row.name, row.age
+        # Sort keys by length (longest first) to avoid partial replacements
+        sorted_keys = sorted(row.keys(), key=len, reverse=True)
+        for key in sorted_keys:
+            if key.isidentifier():
+                pattern = rf'{re.escape(row_var)}\.{re.escape(key)}\b'
+                replacement = self._to_cypher_value(row[key])
+                result = re.sub(pattern, replacement, result)
+
+        # TuringDB: remove SET clauses with null values (not supported)
+        result = re.sub(r'\bSET\s+\S+\s*=\s*null\b', '', result, flags=re.IGNORECASE)
+        # Clean up extra whitespace left behind
+        result = re.sub(r'\n\s*\n', '\n', result)
+
+        return result
 
     def _to_cypher_value(self, value) -> str:
         """Convert a Python value to a Cypher literal."""
@@ -203,9 +229,14 @@ class TuringDBBaseImporter(TuringDB):
             escaped = value.replace("\\", "\\\\").replace("'", "\\'")
             return f"'{escaped}'"
         elif isinstance(value, list):
-            return self._to_cypher_list(value)
+            items = [self._to_cypher_value(v) for v in value]
+            return "[" + ", ".join(items) + "]"
         elif isinstance(value, dict):
-            return self._to_cypher_map(value)
+            pairs = []
+            for k, v in value.items():
+                cypher_key = f"`{k}`" if not k.isidentifier() else k
+                pairs.append(f"{cypher_key}: {self._to_cypher_value(v)}")
+            return "{" + ", ".join(pairs) + "}"
         else:
             escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
             return f"'{escaped}'"
@@ -213,7 +244,7 @@ class TuringDBBaseImporter(TuringDB):
     def create_indices(self, indices):
         """
         Create indices in TuringDB.
-        Note: Index creation in TuringDB may require a change/commit cycle.
+        Note: Index creation in TuringDB requires a change/commit cycle.
         """
         try:
             change = self.new_change()
@@ -235,28 +266,39 @@ class TuringDBBaseImporter(TuringDB):
 
 class FalkorDBBaseImporter(FalkorDB):
     """
-    Batch importer for FalkorDB.
-    FalkorDB is Redis-based and uses openCypher.
+    Improved batch importer for FalkorDB.
     
-    Note: FalkorDB doesn't support UNWIND with parameterized arrays of objects.
-    This importer builds queries with inline data instead.
+    Uses parameterized UNWIND queries with {id, props} data structure
+    instead of building inline query strings.
+    
+    Key improvements over inline approach:
+    - Parameterized queries: faster, safer (no injection), less memory
+    - SET += operator: bulk property assignment in one operation
+    - Batch size 5000: 10x larger batches with parameterized queries
+    - Type conversion: numeric strings -> int/float during batch prep
+    - None skipping: removed from props dicts (not converted to 'null')
+    - Fallback handling: retries items individually if a batch fails
+    
+    Note: FalkorDB has issues with property names containing spaces when
+    using SET += with parameterized queries. Property names are automatically
+    sanitized by replacing spaces with underscores in _clean_batch.
+    
+    Importers using this class should provide pre-structured batch data.
+    See owners.py, employees.py, contracts.py for the {id, props} pattern.
     """
     
     def __init__(self):
         super().__init__()
-        self.batch_size = 1000  # Smaller batches for inline queries
+        self.batch_size = 5000  # 10x larger batches with parameterized queries
 
     def batch_store(self, query: str, generator: Iterable, size: int = None, **kwargs):
         """
-        Batch store data into FalkorDB.
+        Batch store data into FalkorDB using parameterized UNWIND queries.
         
         Args:
             query: Cypher query with $batch parameter (use UNWIND $batch AS item)
-            generator: Iterable of data dictionaries
+            generator: Iterable of data dictionaries (pre-structured by importer)
             size: Total size for progress bar
-        
-        Note: FalkorDB doesn't support parameterized UNWIND with complex objects.
-        This method inlines the batch data directly into the query.
         """
         def batched(iterable, n):
             it = iter(iterable)
@@ -276,98 +318,102 @@ class FalkorDBBaseImporter(FalkorDB):
                 if not batch:
                     continue
                 
-                # Build query with inline data (FalkorDB doesn't support $batch param)
-                inline_query = self._build_inline_query(query, batch)
-                self._graph.query(inline_query)
+                # Clean batch data (remove Nones from nested dicts, convert types)
+                cleaned = self._clean_batch(batch)
+                
+                try:
+                    self._graph.query(query, {'batch': cleaned})
+                except Exception as e:
+                    print(f"Batch failed: {e}")
+                    print("Falling back to individual queries...")
+                    self._fallback_individual(query, cleaned)
 
         except Exception as e:
             print(f"Batch insert failed: {e}")
 
-    def _build_inline_query(self, query: str, batch: list) -> str:
+    def _clean_batch(self, batch: list) -> list:
         """
-        Build a query with inline batch data for FalkorDB.
+        Clean batch data for FalkorDB parameterized queries.
         
-        Converts:
-            UNWIND $batch AS item ...
-        To:
-            UNWIND [{...}, {...}] AS item ...
+        - Removes None values from nested 'props' dicts (SET += can't handle nulls)
+        - Converts numeric strings to int/float
+        - Sanitizes property names in nested dicts (spaces -> underscores)
+        - Preserves top-level structure (id fields, nested dict keys)
         """
-        # Convert batch to Cypher literal format
-        batch_literal = self._to_cypher_list(batch)
-        
-        # Replace $batch or {batch} with the literal
-        inline_query = query.replace("$batch", batch_literal)
-        inline_query = inline_query.replace("{batch}", batch_literal)
-        
-        return inline_query
+        cleaned = []
+        for item in batch:
+            cleaned_item = {}
+            for key, value in item.items():
+                if isinstance(value, dict):
+                    # Nested props dict: remove Nones, convert types, sanitize keys
+                    cleaned_item[key] = {
+                        self._sanitize_key(k): self._convert_value(v)
+                        for k, v in value.items()
+                        if v is not None
+                    }
+                elif value is not None:
+                    cleaned_item[key] = self._convert_value(value)
+                # Top-level None values are kept as-is (some queries check for them)
+            cleaned.append(cleaned_item)
+        return cleaned
 
-    def _to_cypher_list(self, data: list) -> str:
+    @staticmethod
+    def _sanitize_key(name: str) -> str:
         """
-        Convert a Python list of dicts to a Cypher list literal.
-        
-        Example:
-            [{"name": "John", "age": 30}] 
-            -> [{name: 'John', age: 30}]
+        Sanitize property name for FalkorDB SET += compatibility.
+        FalkorDB has issues with spaces in property names in parameterized maps.
         """
-        items = [self._to_cypher_map(item) for item in data]
-        return "[" + ", ".join(items) + "]"
+        return name.replace(' ', '_').replace('-', '_')
 
-    def _to_cypher_map(self, data: dict) -> str:
-        """
-        Convert a Python dict to a Cypher map literal.
-        
-        Handles:
-            - Strings (escaped)
-            - Numbers
-            - None -> null
-            - Booleans
-            - Keys with spaces (backtick-quoted)
-        """
-        pairs = []
-        for key, value in data.items():
-            # Quote keys with spaces or special characters
-            if " " in key or "-" in key or not key.isidentifier():
-                cypher_key = f"`{key}`"
-            else:
-                cypher_key = key
-            
-            cypher_value = self._to_cypher_value(value)
-            pairs.append(f"{cypher_key}: {cypher_value}")
-        
-        return "{" + ", ".join(pairs) + "}"
+    @staticmethod
+    def _convert_value(value):
+        """Convert string numbers to actual numeric types for better performance."""
+        if isinstance(value, str):
+            # Integer check
+            if value.isdigit():
+                return int(value)
+            # Negative integer check
+            if value.startswith('-') and value[1:].isdigit():
+                return int(value)
+            # Float check
+            try:
+                if '.' in value:
+                    return float(value)
+            except (ValueError, TypeError):
+                pass
+        return value
 
-    def _to_cypher_value(self, value) -> str:
-        """Convert a Python value to a Cypher literal."""
-        if value is None:
-            return "null"
-        elif isinstance(value, bool):
-            return "true" if value else "false"
-        elif isinstance(value, (int, float)):
-            return str(value)
-        elif isinstance(value, str):
-            # Escape single quotes and backslashes
-            escaped = value.replace("\\", "\\\\").replace("'", "\\'")
-            return f"'{escaped}'"
-        elif isinstance(value, list):
-            return self._to_cypher_list(value)
-        elif isinstance(value, dict):
-            return self._to_cypher_map(value)
-        else:
-            # Fallback: convert to string
-            escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
-            return f"'{escaped}'"
+    def _fallback_individual(self, query: str, batch: list):
+        """Insert items individually if a batch fails."""
+        succeeded = 0
+        failed = 0
+        for item in batch:
+            try:
+                self._graph.query(query, {'batch': [item]})
+                succeeded += 1
+            except Exception as e:
+                failed += 1
+                if failed <= 3:  # Only log first few failures
+                    print(f"  Individual insert failed: {e}")
+        if failed > 3:
+            print(f"  ... and {failed - 3} more failures")
+        print(f"  Fallback: {succeeded} succeeded, {failed} failed")
 
     def create_indices(self, indices):
         """
         Create indices in FalkorDB.
-        Example: CREATE INDEX FOR (n:Label) ON (n.property)
-        Or legacy: CREATE INDEX ON :Label(property)
+        
+        IMPORTANT: Create indices BEFORE loading data for better performance.
         """
         for index in indices:
             try:
                 self._graph.query(index)
             except Exception as e:
-                print(f"Index creation failed: {index} - {e}")
+                error_msg = str(e).lower()
+                if any(kw in error_msg for kw in ['already exists', 'equivalent', 'already indexed']):
+                    pass  # Silently skip existing indices
+                else:
+                    print(f"Index creation failed: {index} - {e}")
 
 
 # Factory function for importers

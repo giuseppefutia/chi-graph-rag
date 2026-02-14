@@ -58,6 +58,10 @@ class BackendAdapter(ABC):
         """Whether this backend supports MERGE clause."""
         return True
 
+    def supports_case(self) -> bool:
+        """Whether this backend supports CASE expressions."""
+        return True
+
 
 class Neo4jAdapter(BackendAdapter):
     """Neo4j-specific query syntax."""
@@ -139,24 +143,30 @@ class MemgraphAdapter(BackendAdapter):
 
 
 class TuringDBAdapter(BackendAdapter):
-    """TuringDB-specific query syntax."""
+    """
+    TuringDB-specific query syntax.
+    
+    Known limitations:
+    - No MERGE support
+    - No CREATE CONSTRAINT support
+    - No named indexes (CREATE INDEX name ... fails)
+    - Index syntax: CREATE INDEX FOR (n:Label) ON (n.property)
+    """
 
     @property
     def name(self) -> str:
         return "turingdb"
 
     def unique_constraint(self, label: str, property: str, name: Optional[str] = None) -> str:
-        # TuringDB uses Neo4j-like syntax
-        constraint_name = name or f"{label.lower()}_{property}"
-        return f"CREATE CONSTRAINT {constraint_name} IF NOT EXISTS FOR (n:{label}) REQUIRE n.{property} IS UNIQUE"
+        # TuringDB doesn't support constraints or standard index syntax via Cypher
+        return ""
 
     def index(self, label: str, property: str, name: Optional[str] = None) -> str:
-        index_name = name or f"{label.lower()}_{property}"
-        return f"CREATE INDEX {index_name} IF NOT EXISTS FOR (n:{label}) ON (n.{property})"
+        # TuringDB doesn't support index creation via Cypher
+        return ""
 
     def fulltext_index(self, label: str, properties: List[str], name: Optional[str] = None) -> str:
-        # Fallback to regular index
-        return self.index(label, properties[0], name)
+        return ""
 
     def coalesce_text(self, *fields: str, separator: str = " ") -> str:
         parts = [f"coalesce({f}, '')" for f in fields]
@@ -173,6 +183,12 @@ class TuringDBAdapter(BackendAdapter):
         return False
 
     def supports_fulltext(self) -> bool:
+        return False
+
+    def supports_merge(self) -> bool:
+        return False
+
+    def supports_case(self) -> bool:
         return False
 
 

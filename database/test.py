@@ -1,106 +1,136 @@
 """
-Example usage for all graph databases..
+Connectivity test for all graph databases.
 """
 
 from graph_db import Neo4jGraphDB, MemgraphDB, TuringDB, FalkorDB, get_graph_db
+
+
+def format_result(result, columns=None):
+    """
+    Normalize query results from any backend into a list of dicts.
+
+    - Neo4j / Memgraph (Bolt): already list[dict]
+    - FalkorDB: list[list] — needs column names
+    - TuringDB: pandas DataFrame
+    """
+    # pandas DataFrame (TuringDB)
+    if hasattr(result, 'to_dict'):
+        return result.to_dict(orient='records')
+
+    # list[list] (FalkorDB)
+    if result and isinstance(result, list) and isinstance(result[0], list):
+        if columns:
+            return [dict(zip(columns, row)) for row in result]
+        return [dict(enumerate(row)) for row in result]
+
+    # list[dict] (Neo4j / Memgraph) — already correct
+    return result
 
 
 def test_neo4j():
     """Test Neo4j connection and basic query."""
     print("\n=== Neo4j ===")
     with Neo4jGraphDB() as db:
-        # Create a node
         db.query("CREATE (n:Person {name: 'Alice'}) RETURN n")
-
-        # Query ONLY the node we created
         result = db.query("MATCH (n:Person {name:'Alice'}) RETURN n.name AS name")
-        print(f"Neo4j result: {result}")
-
-        # Cleanup
+        print(f"  Result: {format_result(result)}")
         db.query("MATCH (n:Person {name: 'Alice'}) DELETE n")
+        print("  Cleanup: OK")
 
 
 def test_memgraph():
     """Test Memgraph connection and basic query."""
     print("\n=== Memgraph ===")
     with MemgraphDB() as db:
-        # Create a node
         db.query("CREATE (n:Person {name: 'Bob'}) RETURN n")
-
-        # Query ONLY the node we created (avoid printing whole DB)
         result = db.query("MATCH (n:Person {name:'Bob'}) RETURN n.name AS name")
-        print(f"Memgraph result: {result}")
-
-        # Cleanup
+        print(f"  Result: {format_result(result)}")
         db.query("MATCH (n:Person {name: 'Bob'}) DELETE n")
+        print("  Cleanup: OK")
 
 
 def test_turingdb():
     """Test TuringDB connection and basic query."""
     print("\n=== TuringDB ===")
     with TuringDB() as db:
-        # Create graph if needed
+        graph_name = "test_graph"
         try:
-            db.create_graph("test_graph")
+            db.create_graph(graph_name)
+            print(f"  Created graph '{graph_name}'")
         except Exception:
-            db.set_graph("test_graph")
+            db.set_graph(graph_name)
+            print(f"  Using existing graph '{graph_name}'")
 
-        # IMPORTANT: TuringDB doesn't allow standalone RETURN. Use a MATCH-based ping.
-        try:
-            _ = db.query("MATCH (n) RETURN n LIMIT 1")
-            print("TuringDB ping OK")
-        except Exception as e:
-            raise RuntimeError(f"TuringDB connection/query failed early: {e}")
-
-        # Create a change, add data, commit
         change = db.new_change()
+        print(f"  Created change: {change}")
         db.checkout(change=change)
-
-        db.query("CREATE (n:Person {name: 'Charlie'})")
+        db.query("CREATE (:Person {name: 'Charlie'})")
         db.query("COMMIT")
         db.query("CHANGE SUBMIT")
-
-        # Checkout to main and query what we wrote
         db.checkout()
-        result = db.query("MATCH (n:Person {name:'Charlie'}) RETURN n LIMIT 5")
-        print(f"TuringDB result: {result}")
+        print("  Data committed")
+
+        result = db.query("MATCH (n:Person {name:'Charlie'}) RETURN n.name AS name")
+        print(f"  Result: {format_result(result)}")
+
+        change = db.new_change()
+        db.checkout(change=change)
+        db.query("MATCH (n:Person {name: 'Charlie'}) DELETE n")
+        db.query("COMMIT")
+        db.query("CHANGE SUBMIT")
+        db.checkout()
+        print("  Cleanup: OK")
 
 
 def test_falkordb():
     """Test FalkorDB connection and basic query."""
     print("\n=== FalkorDB ===")
     with FalkorDB() as db:
-        # Create a node
         db.query("CREATE (n:Person {name: 'Diana'})")
-
-        # Query ONLY the node we created
-        result = db.query("MATCH (n:Person {name:'Diana'}) RETURN n")
-        print(f"FalkorDB result: {result}")
-
-        # Cleanup
+        result = db.query("MATCH (n:Person {name:'Diana'}) RETURN n.name AS name")
+        print(f"  Result: {format_result(result, columns=['name'])}")
         db.query("MATCH (n:Person {name: 'Diana'}) DELETE n")
+        print("  Cleanup: OK")
 
 
 def test_factory():
     """Test the factory function."""
     print("\n=== Factory Pattern ===")
 
-    # Memgraph via factory (standalone RETURN is fine)
+    # Memgraph
     db = get_graph_db("memgraph")
     result = db.query("RETURN 'Hello from Memgraph' AS message")
-    print(f"Factory (memgraph): {result}")
+    print(f"  Memgraph:  {format_result(result)}")
     db.close()
 
-    # TuringDB via factory (NO standalone RETURN; use MATCH-based query)
+    # TuringDB
     db = get_graph_db("turingdb")
-    result = db.query("MATCH (n) RETURN n LIMIT 1")
-    print(f"Factory (turingdb): {result}")
+    try:
+        db.create_graph("factory_test")
+    except Exception:
+        db.set_graph("factory_test")
+    change = db.new_change()
+    db.checkout(change=change)
+    db.query("CREATE (:Ping {val: 1})")
+    db.query("COMMIT")
+    db.query("CHANGE SUBMIT")
+    db.checkout()
+    result = db.query("MATCH (n:Ping) RETURN n.val AS val")
+    print(f"  TuringDB:  {format_result(result)}")
+    change = db.new_change()
+    db.checkout(change=change)
+    db.query("MATCH (n:Ping) DELETE n")
+    db.query("COMMIT")
+    db.query("CHANGE SUBMIT")
+    db.checkout()
     db.close()
 
-    # FalkorDB via factory (optional; uses Redis client)
+    # FalkorDB
     db = get_graph_db("falkordb")
-    result = db.query("MATCH (n) RETURN n LIMIT 1")
-    print(f"Factory (falkordb): {result}")
+    db.query("CREATE (n:Ping {val: 1})")
+    result = db.query("MATCH (n:Ping) RETURN n.val AS val")
+    print(f"  FalkorDB:  {format_result(result, columns=['val'])}")
+    db.query("MATCH (n:Ping) DELETE n")
     db.close()
 
 

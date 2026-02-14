@@ -94,6 +94,16 @@ class TuringDB:
     Uses REST API via the official turingdb Python SDK.
     
     Install: pip install turingdb
+    
+    IMPORTANT notes on the TuringDB SDK:
+    - query() returns pandas DataFrames, not dicts/lists
+    - new_change() SDK method is broken; use query("CHANGE NEW") instead
+    - current_graph, current_change, current_commit are properties, not methods
+    - Must return specific properties in queries (RETURN n.name), not full nodes (RETURN n)
+    - load_graph() is required after container restart (in-memory DB)
+    - load_graph() fails on freshly created graphs (need at least one commit first)
+    - load_graph() fails if graph is already loaded; check first
+    - labels() function and complex grouping keys are not supported
     """
     
     def __init__(self, host=None, graph=None):
@@ -111,37 +121,67 @@ class TuringDB:
 
         self._client = TuringClient(host=host)
         
-        # Set working graph if specified
+        # Load and set working graph if specified
         if self._graph:
-            try:
-                self._client.set_graph(self._graph)
-            except Exception:
-                # Graph might not exist yet
-                pass
+            self._ensure_graph_loaded(self._graph)
     
     def _load_config(self, config_path):
         config = configparser.ConfigParser()
         config.read(config_path)
         return config['turingdb'] if 'turingdb' in config else {}
 
+    def _ensure_graph_loaded(self, name):
+        """
+        Ensure a graph is loaded into memory and set as active.
+        TuringDB is in-memory: graphs exist on disk but must be loaded after restart.
+        """
+        try:
+            loaded = self._client.list_loaded_graphs()
+            if name not in loaded:
+                try:
+                    self._client.load_graph(name)
+                except Exception:
+                    # Graph may not exist yet or has no commits — skip
+                    pass
+            self._client.set_graph(name)
+        except Exception:
+            # Fallback: just try set_graph
+            try:
+                self._client.set_graph(name)
+            except Exception:
+                pass
+
     def create_graph(self, name):
-        """Create a new graph."""
+        """Create a new graph and set it as active."""
         self._client.create_graph(name)
         self._client.set_graph(name)
         self._graph = name
 
     def set_graph(self, name):
-        """Set the working graph."""
-        self._client.set_graph(name)
+        """Load (if needed) and set the working graph."""
+        self._ensure_graph_loaded(name)
         self._graph = name
 
     def query(self, cypher):
-        """Execute a Cypher query."""
+        """
+        Execute a Cypher query.
+        Returns the raw pandas DataFrame from the SDK.
+        
+        Note: TuringDB queries must return specific properties, 
+        not full nodes. Use 'RETURN n.name' not 'RETURN n'.
+        """
         return self._client.query(cypher)
 
     def new_change(self):
-        """Create a new change for versioning."""
-        return self._client.new_change()
+        """
+        Create a new change (branch) for versioning.
+        
+        Uses query("CHANGE NEW") because the SDK's new_change() method
+        has a bug (numpy indexing error). Returns the integer change ID.
+        """
+        df = self._client.query("CHANGE NEW")
+        # SDK returns DataFrame with column 'changeID'
+        return int(df["changeID"].iloc[0])
 
     def checkout(self, change=None):
         """Checkout to a specific change or main."""
