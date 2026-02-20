@@ -236,6 +236,9 @@ class IntegratedExperimentConfig:
     enable_contract_signal: bool = True         # Contract co-occurrence for orgs
     decision_engine_mode: str = "rule"          # "rule", "gim", or "adaptive"
     seed: Optional[int] = None                   # Random seed for reproducibility
+    force_clustering_algorithm: Optional[str] = None  # "louvain" or "wcc" — overrides engine selection
+    rebuild_every_n_days: Optional[int] = None         # Scheduled rebuilds every N days (overrides engine)
+    suppress_engine_rebuilds: bool = False              # Ignore engine rebuild requests (--no-rebuilds)
     
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -349,6 +352,17 @@ class IntegratedExperimentRunner:
         self.current_clustering_algorithm = config.clustering_algorithm
         if self.current_clustering_algorithm == "adaptive":
             self.current_clustering_algorithm = "louvain"
+        # Force algorithm override (for isolation experiments)
+        if config.force_clustering_algorithm:
+            self.current_clustering_algorithm = config.force_clustering_algorithm
+            self.report.clustering_algorithm = config.force_clustering_algorithm
+            logging.info(f"FORCE ALGORITHM OVERRIDE: {config.force_clustering_algorithm} "
+                        f"(engine decisions for rebuild/incremental still apply)")
+        if config.rebuild_every_n_days:
+            logging.info(f"SCHEDULED REBUILDS: every {config.rebuild_every_n_days} days "
+                        f"(overrides engine rebuild decisions)")
+        if config.suppress_engine_rebuilds:
+            logging.info("ENGINE REBUILDS SUPPRESSED: engine rebuild requests will be logged but not executed")
         self.previous_clustering_algorithm = self.current_clustering_algorithm
     
     def setup(self):
@@ -552,6 +566,12 @@ class IntegratedExperimentRunner:
         decision = self._get_decision(day, "person", last_person_quality)
         
         recommended_clustering = decision.get('clustering_algorithm', self.current_clustering_algorithm)
+        
+        # Force algorithm override (for algorithm-isolation experiments)
+        if self.config.force_clustering_algorithm:
+            recommended_clustering = self.config.force_clustering_algorithm
+            decision['clustering_algorithm'] = recommended_clustering
+        
         if recommended_clustering != self.current_clustering_algorithm:
             logging.info(f"  Switching clustering: {self.current_clustering_algorithm} -> {recommended_clustering}")
             self.current_clustering_algorithm = recommended_clustering
@@ -563,11 +583,26 @@ class IntegratedExperimentRunner:
         day_result.decision_level = decision.get('level', 0)  # For adaptive engine
         day_result.gim_metrics = decision.get('gim_metrics', {})
         
-        # Determine import mode: rebuild if decision engine requests it
-        import_mode_override = None
-        if day_result.update_decision == 'full_rebuild' and day > 0:
-            import_mode_override = 'rebuild'
-            logging.info(f"  >>> FULL REBUILD requested — will re-cluster entire graph")
+        # Determine import mode from decision engine
+        update_decision = decision.get('update_decision', 'incremental')
+        if update_decision == 'full_rebuild' and day > 0:
+            if self.config.suppress_engine_rebuilds:
+                import_mode = None  # Suppress: log but don't execute
+                logging.info(f"  Import mode: INCREMENTAL (engine requested full_rebuild, suppressed by --no-rebuilds)")
+            else:
+                import_mode = 'rebuild'
+                logging.info(f"  Import mode: REBUILD (decision engine requested full_rebuild)")
+        elif day == 0:
+            import_mode = None  # Let importer auto-detect (initial)
+        else:
+            import_mode = None  # Let importer auto-detect (incremental)
+        
+        # Scheduled rebuild override (--rebuild-every N)
+        if self.config.rebuild_every_n_days and day > 0:
+            if day % self.config.rebuild_every_n_days == 0:
+                import_mode = 'rebuild'
+                day_result.update_decision = 'full_rebuild'
+                logging.info(f"  Import mode: SCHEDULED REBUILD (every {self.config.rebuild_every_n_days} days)")
         
         logging.info(f"\n--- Importing Data (Day {day}) ---")
         try:
@@ -581,12 +616,12 @@ class IntegratedExperimentRunner:
                     contract_records_file=self.config.contract_records_data_path,
                     person_dept_file=self.config.person_dept_assignments_path,
                     batch_day=day,
-                    mode_override=import_mode_override
+                    mode_override=import_mode
                 )
             else:
                 stats = self.importer.import_integrated_data(
                     person_file=person_path, org_file=org_path, batch_day=day,
-                    mode_override=import_mode_override
+                    mode_override=import_mode
                 )
             logging.info(f"  Imported: {stats.get('person_records_imported', 0)} persons, {stats.get('org_records_imported', 0)} orgs")
         except Exception as e:
@@ -1282,6 +1317,12 @@ def main():
                         help='Decision engine: rule (threshold), gim (impact), or adaptive (learning)')
     parser.add_argument('--seed', type=int, default=None,
                         help='Random seed for reproducibility')
+    parser.add_argument('--force-algorithm', choices=['wcc', 'louvain'], default=None,
+                        help='Force specific clustering algorithm, overriding engine selection every day')
+    parser.add_argument('--rebuild-every', type=int, default=None,
+                        help='Schedule a full rebuild every N days (overrides engine rebuild decisions)')
+    parser.add_argument('--no-rebuilds', action='store_true',
+                        help='Suppress engine rebuild requests (log but do not execute)')
     args = parser.parse_args()
     
     experiment_name = args.experiment_name or f"integrated_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
@@ -1313,6 +1354,9 @@ def main():
         person_dept_assignments_path=args.person_dept_data,
         decision_engine_mode=args.decision_engine,
         seed=args.seed,
+        force_clustering_algorithm=args.force_algorithm,
+        rebuild_every_n_days=args.rebuild_every,
+        suppress_engine_rebuilds=args.no_rebuilds,
     )
     runner = IntegratedExperimentRunner(config)
     report = runner.run()
