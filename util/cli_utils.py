@@ -18,7 +18,8 @@ def validate_file_exists(file_path):
         logging.error(f"{file_path} doesn't exist in {file_path.parent}")
         sys.exit(1)
 
-def run_importer(importer_factory, base_cls, backend: str, file_name: str, base_path: str = "./data/"):
+def run_importer(importer_factory, base_cls, backend: str, file_name: str, 
+                 base_path: str = "./data/", batch_size: int = None):
     # Create the importer class dynamically using the backend and base class
     ImporterClass = importer_factory(base_cls, backend)
 
@@ -27,18 +28,25 @@ def run_importer(importer_factory, base_cls, backend: str, file_name: str, base_
     data_file = data_dir / file_name
     validate_file_exists(data_file)
 
-    # Instantiate and run
+    # Instantiate and configure batch size
     importer = ImporterClass()
+    if batch_size:
+        importer.batch_size = batch_size
+        logging.info(f"Using batch size: {batch_size}")
+    
     logging.info(f"Importing {file_name} records using backend '{backend}'...")
     importer.import_data(str(data_file))
     importer.close()
 
-def run_updater(importer_factory, base_cls, backend: str):
+def run_updater(importer_factory, base_cls, backend: str, batch_size: int = None):
     # Create the importer class dynamically using the backend and base class
     ImporterClass = importer_factory(base_cls, backend)
 
-    # Instantiate and run update logic
+    # Instantiate and configure batch size
     updater = ImporterClass()
+    if batch_size:
+        updater.batch_size = batch_size
+    
     logging.info(f"Applying updates to the graph using backend '{backend}'...")
     updater.apply_updates()
     updater.close()

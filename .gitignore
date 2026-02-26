@@ -1,7 +1,14 @@
+# Evaluation data folders
+mlops_evaluation/data/
+mlops_evaluation/diagnostics/
+mlops_evaluation/metrics_store/
+mlops_evaluation/results/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
 *$py.class
+*_archive
 
 # C extensions
 *.so
