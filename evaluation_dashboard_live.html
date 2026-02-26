@@ -7,7 +7,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <style>
   :root {
-    --rule:#dc2626; --adaptive:#2563eb; --gim:#16a34a; --wcc:#8b5cf6; --gap:#f59e0b;
+    --rule:#B85042; --adaptive:#065A82; --gim:#2C5F2D; --wcc:#6D2E46; --gap:#C17817;
     --bg:#f8fafc; --card:#fff; --border:#e2e8f0; --text:#1e293b; --muted:#94a3b8;
   }
   *{margin:0;padding:0;box-sizing:border-box}
@@ -30,7 +30,7 @@
   .chart-row{display:flex;gap:16px;flex-wrap:wrap}.chart-row>div{flex:1;min-width:280px}
   .sub-tabs{display:flex;gap:8px;margin-bottom:16px}
   .sub-tab{padding:6px 14px;border-radius:6px;border:1px solid var(--border);background:#fff;font-size:12px;font-weight:600;cursor:pointer;transition:all .12s}
-  .sub-tab.active{border-color:var(--adaptive);background:#eff6ff;color:var(--adaptive)}
+  .sub-tab.active{border-color:var(--adaptive);background:#E8F1F7;color:var(--adaptive)}
   table{width:100%;border-collapse:collapse;font-size:12px}
   th{padding:8px 10px;text-align:left;border-bottom:2px solid var(--border);font-weight:700}
   th.r,td.r{text-align:right}
@@ -52,14 +52,14 @@
 
   /* Drop zone */
   .drop-zone{border:2px dashed var(--border);border-radius:12px;padding:40px 20px;text-align:center;transition:all .2s;margin-bottom:20px;cursor:pointer}
-  .drop-zone:hover,.drop-zone.dragover{border-color:var(--adaptive);background:#eff6ff}
+  .drop-zone:hover,.drop-zone.dragover{border-color:var(--adaptive);background:#E8F1F7}
   .drop-zone-title{font-size:16px;font-weight:700;margin-bottom:4px}
   .drop-zone-sub{font-size:12px;color:var(--muted)}
   .loaded-files{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;justify-content:center}
   .file-tag{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:6px;font-size:11px;font-weight:600;color:#fff}
   .file-tag .x{cursor:pointer;opacity:.7;margin-left:2px}.file-tag .x:hover{opacity:1}
   .source-badge{font-size:10px;padding:2px 6px;border-radius:4px;font-weight:700;margin-left:8px}
-  .live{background:#dcfce7;color:#16a34a}.demo{background:#fef3c7;color:#92400e}
+  .live{background:#E7F0E7;color:#2C5F2D}.demo{background:#fef3c7;color:#92400e}
 
   canvas{max-width:100%}
   @media(max-width:640px){.container{padding:12px}.stats{gap:8px}.stat{min-width:100px;padding:8px}.stat-value{font-size:18px}.chart-row{flex-direction:column}}
@@ -78,7 +78,7 @@
     <div class="drop-zone-title">Drop experiment JSON files here</div>
     <div class="drop-zone-sub">
       or <label style="color:var(--adaptive);cursor:pointer;text-decoration:underline">click to browse<input type="file" id="fileInput" multiple accept=".json" style="display:none"></label>
-      — accepts <code>integrated_report_*.json</code> files
+      — accepts <code>integrated_report_*.json</code> and <code>*_analysis.json</code> files
     </div>
     <div class="loaded-files" id="loadedFiles"></div>
   </div>
@@ -144,12 +144,13 @@
 
 const store = {
   experiments: [],   // parsed experiment objects
+  analysisData: [],  // raw analysis JSONs (for correlation fallback)
   isDemo: true,
 };
 
-const ENGINE_COLORS = { rule: '#dc2626', gim: '#16a34a', adaptive: '#2563eb' };
+const ENGINE_COLORS = { rule: '#B85042', gim: '#2C5F2D', adaptive: '#065A82' };
 const LEVEL_NAMES = { 1: 'Exploration', 2: 'Outcome', 3: 'Context' };
-const LEVEL_COLORS = { Exploration: '#f59e0b', Outcome: '#16a34a', Context: '#2563eb' };
+const LEVEL_COLORS = { Exploration: '#C17817', Outcome: '#2C5F2D', Context: '#065A82' };
 
 // ════════════════════════════════════════════════════════════════════════
 // PARSE EXPERIMENT JSON → normalized object
@@ -353,7 +354,7 @@ function renderTrajectory(exps) {
 
     // Mark WCC days with visible points
     const ptRadius = exp.daily.map(d => d.algo === 'wcc' ? 6 : 0);
-    const ptBg = exp.daily.map(d => d.algo === 'wcc' ? '#8b5cf6' : c);
+    const ptBg = exp.daily.map(d => d.algo === 'wcc' ? '#6D2E46' : c);
     const ptStyle = exp.daily.map(d => d.algo === 'wcc' ? 'rectRot' : 'circle');
 
     datasets.push({
@@ -366,7 +367,8 @@ function renderTrajectory(exps) {
     });
   });
 
-  const days = withDaily[0].daily.map(d => d.day);
+  const longest = withDaily.reduce((a, b) => a.daily.length >= b.daily.length ? a : b);
+  const days = longest.daily.map(d => d.day);
   const el = document.getElementById('trajStats');
   el.innerHTML = withDaily.map(exp => {
     const c = ENGINE_COLORS[exp.engine] || '#666';
@@ -396,7 +398,7 @@ function renderTrajectory(exps) {
     type:'line',
     data:{ labels:days, datasets: withDaily.map((exp,i) => {
       const ptRadius = exp.daily.map(d => d.algo === 'wcc' ? 5 : 0);
-      const ptBg = exp.daily.map(d => d.algo === 'wcc' ? '#8b5cf6' : colors[i]);
+      const ptBg = exp.daily.map(d => d.algo === 'wcc' ? '#6D2E46' : colors[i]);
       const ptStyle = exp.daily.map(d => d.algo === 'wcc' ? 'rectRot' : 'circle');
       return {
         label: exp.name, data: exp.daily.map(d=>d.dur),
@@ -420,7 +422,7 @@ function renderTrajectory(exps) {
       type:'line',
       data:{ labels:days, datasets:[{
         label:`F1 Gap: |${e0.name} − ${e1.name}|`,
-        data:gapData, borderColor:'#f59e0b', backgroundColor:'rgba(245,158,11,.15)',
+        data:gapData, borderColor:'#C17817', backgroundColor:'rgba(193,120,23,.15)',
         borderWidth:2.5, fill:true, pointRadius:0, tension:.3,
       }]},
       options:{ responsive:true, scales:{ y:{ticks:{callback:v=>`${v.toFixed(1)}pp`}}, x:{title:{display:true,text:'Day'}} }},
@@ -490,7 +492,7 @@ function renderThreshold(exps) {
     });
     charts.thGap = new Chart(document.getElementById('cThGap'), {
       type:'bar',
-      data:{ labels, datasets:[{ label:'F1 Gap (pp)', data:gapData, backgroundColor:'#f59e0b', borderRadius:6 }]},
+      data:{ labels, datasets:[{ label:'F1 Gap (pp)', data:gapData, backgroundColor:'#C17817', borderRadius:6 }]},
       options:{ responsive:true, scales:{ y:{ticks:{callback:v=>`+${v.toFixed(1)}pp`}}, x:{title:{display:true,text:'Threshold'}} }},
     });
   }
@@ -513,8 +515,8 @@ function renderEngines(exps) {
       <div class="engine-f1">${e.personF1.toFixed(4)}</div>
       <div class="engine-sub">${e.duration.toFixed(0)}s · ${e.rebuilds} rebuilds</div>
       <div style="margin-top:8px">
-        <span class="badge" style="background:#dcfce7;color:#16a34a">P: ${e.personPrec.toFixed(3)}</span>
-        <span class="badge" style="background:#ede9fe;color:#8b5cf6">R: ${e.personRec.toFixed(3)}</span>
+        <span class="badge" style="background:#E7F0E7;color:#2C5F2D">P: ${e.personPrec.toFixed(3)}</span>
+        <span class="badge" style="background:#F0E4E9;color:#6D2E46">R: ${e.personRec.toFixed(3)}</span>
       </div>
     </div>`;
   }).join('');
@@ -543,7 +545,7 @@ function renderLearning(exps) {
   if (!adapt) return;
 
   const days = adapt.daily.map(d=>d.day);
-  const ptColors = adapt.daily.map(d => d.algo === 'wcc' ? '#8b5cf6' : (LEVEL_COLORS[d.level] || '#2563eb'));
+  const ptColors = adapt.daily.map(d => d.algo === 'wcc' ? '#6D2E46' : (LEVEL_COLORS[d.level] || '#065A82'));
   const ptRadius = adapt.daily.map(d => d.algo === 'wcc' ? 6 : 3);
   const ptStyle = adapt.daily.map(d => d.algo === 'wcc' ? 'rectRot' : 'circle');
 
@@ -551,13 +553,13 @@ function renderLearning(exps) {
     type:'line',
     data:{ labels:days, datasets:[{
       label:'Adaptive F1', data:adapt.daily.map(d=>d.f1),
-      borderColor:'#2563eb', borderWidth:2.5, tension:.2,
+      borderColor:'#065A82', borderWidth:2.5, tension:.2,
       pointBackgroundColor:ptColors, pointBorderColor:'white', pointBorderWidth:1.5,
       pointRadius:ptRadius, pointStyle:ptStyle, pointHoverRadius:8,
       segment:{ borderColor: ctx => {
         const i = ctx.p0DataIndex;
         const lv = adapt.daily[i]?.level;
-        return LEVEL_COLORS[lv] || '#2563eb';
+        return LEVEL_COLORS[lv] || '#065A82';
       }},
     }]},
     options:{ responsive:true, scales:{ y:{ticks:{callback:v=>v.toFixed(2)}}, x:{title:{display:true,text:'Day'}} },
@@ -572,9 +574,26 @@ function renderLearning(exps) {
   const corrEl = document.getElementById('corrBars');
   let corrs = [];
 
-  // Check if raw data has learned_correlations or analysis data
-  const rawAnalysis = adapt.raw?.adaptive_analysis || adapt.raw?.analysis || null;
-  const learnedCorr = rawAnalysis?.learned_correlations || rawAnalysis?.context_correlations || null;
+  // Check if raw data has correlations — may be nested or at top level
+  const rawAnalysis = adapt.raw?.adaptive_analysis || adapt.raw?.analysis || adapt.raw || null;
+  let learnedCorr = rawAnalysis?.learned_correlations || rawAnalysis?.context_correlations || rawAnalysis?.correlations || null;
+
+  // Fallback: search all loaded experiments for correlations (handles unmerged analysis files)
+  if (!learnedCorr) {
+    for (const exp of exps) {
+      const r = exp.raw || {};
+      const c = r.correlations || r.analysis?.correlations || r.adaptive_analysis?.correlations
+        || r.learned_correlations || r.analysis?.learned_correlations || r.context_correlations || null;
+      if (c && typeof c === 'object' && (c.louvain || c.wcc)) { learnedCorr = c; break; }
+    }
+  }
+  // Last resort: check separately stored analysis files
+  if (!learnedCorr) {
+    for (const a of (store.analysisData || [])) {
+      const c = a.correlations || a.learned_correlations || a.context_correlations || null;
+      if (c && typeof c === 'object' && (c.louvain || c.wcc)) { learnedCorr = c; break; }
+    }
+  }
 
   if (learnedCorr) {
     // Extract real correlations from experiment data
@@ -614,9 +633,9 @@ function renderLearning(exps) {
       'Algorithm selection by day (from daily results):' +
       '</div>' +
       '<table style="margin-bottom:12px"><tr><th>Algorithm</th><th class="r">Days</th><th class="r">Avg F1</th><th>Levels</th></tr>' +
-      `<tr><td style="color:#2563eb;font-weight:600">Louvain</td><td class="r">${louvCount}</td><td class="r">${louvAvgF1.toFixed(4)}</td>` +
+      `<tr><td style="color:#065A82;font-weight:600">Louvain</td><td class="r">${louvCount}</td><td class="r">${louvAvgF1.toFixed(4)}</td>` +
       `<td>${louvDays.map(d=>d.day).join(', ')}</td></tr>` +
-      `<tr><td style="color:#8b5cf6;font-weight:600">WCC</td><td class="r">${wccCount}</td><td class="r">${wccAvgF1.toFixed(4)}</td>` +
+      `<tr><td style="color:#6D2E46;font-weight:600">WCC</td><td class="r">${wccCount}</td><td class="r">${wccAvgF1.toFixed(4)}</td>` +
       `<td>${wccDays.map(d=>d.day).join(', ')}</td></tr></table>` +
       '<div style="font-size:12px;color:var(--muted);margin-bottom:8px">' +
       'Decision levels: ' + Object.entries(levels).map(([l,c]) => `${l}: ${c} days`).join(' · ') +
@@ -627,7 +646,7 @@ function renderLearning(exps) {
   corrEl.innerHTML = corrs.map(c => {
     const w = Math.abs(c.rho)*50;
     const l = c.rho < 0 ? 50-w : 50;
-    const col = c.rho < 0 ? '#dc2626' : '#2563eb';
+    const col = c.rho < 0 ? '#B85042' : '#065A82';
     return `<div class="corr-row"><div class="corr-label">${c.dim}</div><div class="corr-bar-bg"><div class="corr-bar" style="width:${w}%;left:${l}%;background:${col}"></div><div class="corr-mid"></div></div><div class="corr-val">ρ = ${c.rho.toFixed(3)}</div><div class="corr-str">${c.str}</div></div>`;
   }).join('');
 }
@@ -678,7 +697,25 @@ function handleFiles(files) {
     const valid = results.filter(Boolean);
     if (valid.length === 0) return;
 
-    const parsed = valid.map(r => parseExperiment(r.json, r.name));
+    // Separate analysis files from report files
+    const analysisFiles = valid.filter(r => r.name.includes('_analysis'));
+    const reportFiles = valid.filter(r => !r.name.includes('_analysis'));
+
+    // Merge analysis data into matching reports
+    reportFiles.forEach(report => {
+      const baseName = report.name.replace('.json', '');
+      const match = analysisFiles.find(a => a.name.includes(baseName) || baseName.includes(a.name.replace('_analysis.json', '')));
+      if (match) {
+        report.json.analysis = match.json;
+      }
+    });
+
+    // Store analysis data for correlation fallback
+    store.analysisData = analysisFiles.map(a => a.json);
+
+    // If only analysis files loaded (no reports), treat them as standalone
+    const toLoad = reportFiles.length > 0 ? reportFiles : analysisFiles;
+    const parsed = toLoad.map(r => parseExperiment(r.json, r.name));
     store.experiments = parsed;
     store.isDemo = false;
 

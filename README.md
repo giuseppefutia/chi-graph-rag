@@ -25,7 +25,9 @@ To check the metadata, you can run:
 
 ```bash
 python downloader.py rsxa-ify5 --metadata
+python downloader.py ezma-pppn --metadata
 python downloader.py xzkq-xp2w --metadata
+python downloader.py uupf-x98q --metadata
 ```
 
 You can download the corresponding CSV file with the following command:
@@ -72,23 +74,3 @@ The graph data model that defines the relational structure of the data is the fo
 
 ![Graph Model](image/graph_model.png)
 
-## Batch Import
-
-Here you find the scripts to load data in batch to simulate the ingestion of new records
-
-```
-python -m factory.batch_owners --backend neo4j --file batch_owners.csv
-```
-
-
-# Analysis
-
-`analysis/01_contracts.ipynb` reports details about contracts data.
-
-`analysis/02_licenses.ipynb` reports details about licenses data.
-
-`analysis/03_clustering.ipynb` shows results related to the clustering process.
-
-`analysis/04_use_cases` shows initial explorations related to specific use cases.
-
-`analysis/05_graphrag` demonstrates some examples on the agent to generate cypher query.

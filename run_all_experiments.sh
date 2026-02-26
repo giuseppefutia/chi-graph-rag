@@ -1,10 +1,21 @@
 #!/bin/bash
 # run_all_experiments.sh
-# Runs all 15 experiments (4 ablation + 3 engine comparison + 8 threshold sensitivity)
-# then validates results automatically.
+# Runs all 29 experiments across 7 groups:
+#   A. Ablation Study         (4 runs,  5 days)  — signal contributions
+#   B. Engine Comparison      (3 runs, 30 days)  — incremental-only engine behavior
+#   C. Threshold Sensitivity  (8 runs, 30 days)  — threshold × engine interaction
+#   D. Algorithm Isolation    (4 runs, 30 days)  — algorithm vs engine effects
+#   E. Rebuild Impact         (4 runs, 30 days)  — pure rebuild contribution
+#   F. Rebuild Frequency      (5 runs, 30 days)  — cost-benefit curve
+#   G. Recommended Config     (1 run,  30 days)  — adaptive + free algo + 1 rebuild
+#
+# Naming convention:
+#   {GroupLetter}{Number}_{description}
+#   e.g. A1_ablation_no_signals, E1_rebuild26_louvain, G1_recommended_config
 #
 # Usage:
-#   bash run_all_experiments.sh                           # defaults
+#   bash run_all_experiments.sh                               # all groups
+#   bash run_all_experiments.sh A B C                         # specific groups
 #   PASSWORD=mypass DATABASE=mydb bash run_all_experiments.sh  # custom Neo4j
 #
 # Prerequisites:
@@ -12,7 +23,7 @@
 #   - Synthetic data generated in DATA_DIR
 #   - Python environment with all dependencies installed
 #
-# Expected runtime: ~22 minutes
+# Expected runtime: ~45 minutes (all groups)
 
 set -e
 
@@ -20,6 +31,37 @@ PASSWORD="${PASSWORD:-password}"
 DATABASE="${DATABASE:-synthetic}"
 DATA_DIR="mlops_evaluation/data/synthetic"
 RESULTS="mlops_evaluation/results/full_evaluation"
+
+# ── Parse group selection ─────────────────────────────────────────────
+
+SELECTED_GROUPS=("$@")
+if [ ${#SELECTED_GROUPS[@]} -eq 0 ]; then
+    SELECTED_GROUPS=(A B C D E F G)
+fi
+
+run_group() {
+    local group="$1"
+    for g in "${SELECTED_GROUPS[@]}"; do
+        if [ "$g" = "$group" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Count planned runs
+TOTAL_RUNS=0
+for g in "${SELECTED_GROUPS[@]}"; do
+    case "$g" in
+        A) TOTAL_RUNS=$((TOTAL_RUNS + 4)) ;;
+        B) TOTAL_RUNS=$((TOTAL_RUNS + 3)) ;;
+        C) TOTAL_RUNS=$((TOTAL_RUNS + 8)) ;;
+        D) TOTAL_RUNS=$((TOTAL_RUNS + 4)) ;;
+        E) TOTAL_RUNS=$((TOTAL_RUNS + 4)) ;;
+        F) TOTAL_RUNS=$((TOTAL_RUNS + 5)) ;;
+        G) TOTAL_RUNS=$((TOTAL_RUNS + 1)) ;;
+    esac
+done
 
 # ── Preflight checks ──────────────────────────────────────────────────
 
@@ -30,6 +72,8 @@ echo ""
 echo "  Neo4j database: ${DATABASE}"
 echo "  Data directory:  ${DATA_DIR}"
 echo "  Results output:  ${RESULTS}"
+echo "  Groups:          ${SELECTED_GROUPS[*]}"
+echo "  Total runs:      ${TOTAL_RUNS}"
 echo ""
 
 # Check synthetic data exists
@@ -69,6 +113,7 @@ mkdir -p "${RESULTS}"
 
 # Start timer
 START_TIME=$(date +%s)
+RUN=0
 
 # ── Common arguments ──────────────────────────────────────────────────
 
@@ -84,80 +129,97 @@ COMMON="--person-data ${DATA_DIR}/synthetic_person_records.csv \
 
 # ── GROUP A: ABLATION (4 runs) ────────────────────────────────────────
 
+if run_group A; then
 echo "=== GROUP A: ABLATION (4 runs, ~2 min) ==="
 echo ""
 
-echo "--- [1/15] ablation_baseline ---"
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] A1_ablation_no_signals ---"
 eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/ablation_baseline \
+    ${COMMON} --output-dir ${RESULTS}/A1_ablation_no_signals \
     --num-days 5 --person-threshold 0.90 \
     --decision-engine adaptive --clustering louvain \
     --no-cascading --no-contract-signal \
-    --experiment-name "ablation_baseline"
+    --experiment-name "A1_ablation_no_signals"
 
-echo "--- [2/15] ablation_cascading ---"
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] A2_ablation_cascading_only ---"
 eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/ablation_cascading \
+    ${COMMON} --output-dir ${RESULTS}/A2_ablation_cascading_only \
     --num-days 5 --person-threshold 0.90 \
     --decision-engine adaptive --clustering louvain \
     --no-contract-signal \
-    --experiment-name "ablation_cascading"
+    --experiment-name "A2_ablation_cascading_only"
 
-echo "--- [3/15] ablation_all_signals ---"
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] A3_ablation_all_signals ---"
 eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/ablation_all_signals \
+    ${COMMON} --output-dir ${RESULTS}/A3_ablation_all_signals \
     --num-days 5 --person-threshold 0.90 \
     --decision-engine adaptive --clustering louvain \
-    --experiment-name "ablation_all_signals"
+    --experiment-name "A3_ablation_all_signals"
 
-echo "--- [4/15] ablation_contract_only ---"
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] A4_ablation_contract_only ---"
 eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/ablation_contract_only \
+    ${COMMON} --output-dir ${RESULTS}/A4_ablation_contract_only \
     --num-days 5 --person-threshold 0.90 \
     --decision-engine adaptive --clustering louvain \
     --no-cascading \
-    --experiment-name "ablation_contract_only"
+    --experiment-name "A4_ablation_contract_only"
 
 echo ""
 echo "  ✅ Group A complete"
 echo ""
+fi
 
 # ── GROUP B: ENGINE COMPARISON (3 runs) ───────────────────────────────
 
+if run_group B; then
 echo "=== GROUP B: ENGINE COMPARISON (3 runs, ~5 min) ==="
+echo "  (incremental-only: engine rebuild requests suppressed)"
 echo ""
 
-echo "--- [5/15] comparison_rule ---"
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] B1_engine_rule_incremental ---"
 eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/comparison_rule \
+    ${COMMON} --output-dir ${RESULTS}/B1_engine_rule_incremental \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine rule --clustering louvain \
-    --experiment-name "comparison_rule"
+    --no-rebuilds \
+    --experiment-name "B1_engine_rule_incremental"
 
-echo "--- [6/15] comparison_gim ---"
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] B2_engine_gim_incremental ---"
 eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/comparison_gim \
+    ${COMMON} --output-dir ${RESULTS}/B2_engine_gim_incremental \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine gim --clustering louvain \
-    --experiment-name "comparison_gim"
+    --no-rebuilds \
+    --experiment-name "B2_engine_gim_incremental"
 
-echo "--- [7/15] comparison_adaptive ---"
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] B3_engine_adaptive_incremental ---"
 eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/comparison_adaptive \
+    ${COMMON} --output-dir ${RESULTS}/B3_engine_adaptive_incremental \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine adaptive --clustering adaptive \
-    --experiment-name "comparison_adaptive"
+    --no-rebuilds \
+    --experiment-name "B3_engine_adaptive_incremental"
 
 echo ""
 echo "  ✅ Group B complete"
 echo ""
+fi
 
 # ── GROUP C: THRESHOLD SENSITIVITY (8 runs) ───────────────────────────
 
+if run_group C; then
 echo "=== GROUP C: THRESHOLD SENSITIVITY (8 runs, ~15 min) ==="
+echo "  (incremental-only: engine rebuild requests suppressed)"
 echo ""
 
-RUN=8
+C_NUM=0
 for THRESHOLD in 0.80 0.85 0.90 0.95; do
     LABEL=$(echo "$THRESHOLD" | tr -d '.')
     for ENGINE in adaptive rule; do
@@ -166,19 +228,163 @@ for THRESHOLD in 0.80 0.85 0.90 0.95; do
         else
             CLUSTERING="louvain"
         fi
-        echo "--- [${RUN}/15] threshold_${LABEL}_${ENGINE} ---"
+        C_NUM=$((C_NUM + 1))
+        RUN=$((RUN + 1))
+        echo "--- [${RUN}/${TOTAL_RUNS}] C${C_NUM}_thresh${LABEL}_${ENGINE} ---"
         eval python -m mlops_evaluation.experiment_runner_integrated \
-            ${COMMON} --output-dir ${RESULTS}/threshold_${LABEL}_${ENGINE} \
+            ${COMMON} --output-dir ${RESULTS}/C${C_NUM}_thresh${LABEL}_${ENGINE} \
             --num-days 30 --person-threshold ${THRESHOLD} \
             --decision-engine ${ENGINE} --clustering ${CLUSTERING} \
-            --experiment-name "threshold_${LABEL}_${ENGINE}"
-        RUN=$((RUN + 1))
+            --no-rebuilds \
+            --experiment-name "C${C_NUM}_thresh${LABEL}_${ENGINE}"
     done
 done
 
 echo ""
 echo "  ✅ Group C complete"
 echo ""
+fi
+
+# ── GROUP D: ALGORITHM ISOLATION (4 runs) ─────────────────────────────
+
+if run_group D; then
+echo "=== GROUP D: ALGORITHM ISOLATION (4 runs, ~8 min) ==="
+echo "  (incremental-only: engine rebuild requests suppressed)"
+echo ""
+
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] D1_algo_rule_louvain ---"
+eval python -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON} --output-dir ${RESULTS}/D1_algo_rule_louvain \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine rule --clustering louvain \
+    --force-algorithm louvain --no-rebuilds \
+    --experiment-name "D1_algo_rule_louvain"
+
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] D2_algo_rule_wcc ---"
+eval python -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON} --output-dir ${RESULTS}/D2_algo_rule_wcc \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine rule --clustering louvain \
+    --force-algorithm wcc --no-rebuilds \
+    --experiment-name "D2_algo_rule_wcc"
+
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] D3_algo_adaptive_louvain ---"
+eval python -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON} --output-dir ${RESULTS}/D3_algo_adaptive_louvain \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering adaptive \
+    --force-algorithm louvain --no-rebuilds \
+    --experiment-name "D3_algo_adaptive_louvain"
+
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] D4_algo_adaptive_wcc ---"
+eval python -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON} --output-dir ${RESULTS}/D4_algo_adaptive_wcc \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering adaptive \
+    --force-algorithm wcc --no-rebuilds \
+    --experiment-name "D4_algo_adaptive_wcc"
+
+echo ""
+echo "  ✅ Group D complete"
+echo ""
+fi
+
+# ── GROUP E: REBUILD IMPACT (4 runs) ──────────────────────────────────
+
+if run_group E; then
+echo "=== GROUP E: REBUILD IMPACT (4 runs, ~10 min) ==="
+echo ""
+
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] E1_rebuild26_louvain ---"
+eval python -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON} --output-dir ${RESULTS}/E1_rebuild26_louvain \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine rule --clustering louvain \
+    --force-algorithm louvain \
+    --experiment-name "E1_rebuild26_louvain"
+
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] E2_rebuild26_wcc ---"
+eval python -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON} --output-dir ${RESULTS}/E2_rebuild26_wcc \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine rule --clustering louvain \
+    --force-algorithm wcc \
+    --experiment-name "E2_rebuild26_wcc"
+
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] E3_rebuild26_natural_algo ---"
+eval python -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON} --output-dir ${RESULTS}/E3_rebuild26_natural_algo \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine rule --clustering louvain \
+    --experiment-name "E3_rebuild26_natural_algo"
+
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] E4_incremental_louvain_baseline ---"
+eval python -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON} --output-dir ${RESULTS}/E4_incremental_louvain_baseline \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering adaptive \
+    --force-algorithm louvain --no-rebuilds \
+    --experiment-name "E4_incremental_louvain_baseline"
+
+echo ""
+echo "  ✅ Group E complete"
+echo ""
+fi
+
+# ── GROUP F: REBUILD FREQUENCY (5 runs) ───────────────────────────────
+
+if run_group F; then
+echo "=== GROUP F: REBUILD FREQUENCY (5 runs, ~8 min) ==="
+echo ""
+
+F_NUM=0
+for FREQ in 3 5 10 15 29; do
+    F_NUM=$((F_NUM + 1))
+    PADDED=$(printf "%02d" $FREQ)
+    RUN=$((RUN + 1))
+    echo "--- [${RUN}/${TOTAL_RUNS}] F${F_NUM}_rebuild_every${PADDED}d ---"
+    eval python -m mlops_evaluation.experiment_runner_integrated \
+        ${COMMON} --output-dir ${RESULTS}/F${F_NUM}_rebuild_every${PADDED}d \
+        --num-days 30 --person-threshold 0.90 \
+        --decision-engine adaptive --clustering adaptive \
+        --force-algorithm louvain \
+        --rebuild-every ${FREQ} \
+        --experiment-name "F${F_NUM}_rebuild_every${PADDED}d"
+done
+
+echo ""
+echo "  ✅ Group F complete"
+echo ""
+fi
+
+# ── GROUP G: RECOMMENDED CONFIG (1 run) ──────────────────────────────
+
+if run_group G; then
+echo "=== GROUP G: RECOMMENDED CONFIG (1 run, ~3 min) ==="
+echo "  (adaptive engine, free algorithm selection, 1 rebuild at day 29)"
+echo ""
+
+RUN=$((RUN + 1))
+echo "--- [${RUN}/${TOTAL_RUNS}] G1_recommended_config ---"
+eval python -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON} --output-dir ${RESULTS}/G1_recommended_config \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering adaptive \
+    --rebuild-every 29 \
+    --experiment-name "G1_recommended_config"
+
+echo ""
+echo "  ✅ Group G complete"
+echo ""
+fi
 
 # ── TIMING ────────────────────────────────────────────────────────────
 
@@ -188,7 +394,7 @@ MINUTES=$((ELAPSED / 60))
 SECONDS=$((ELAPSED % 60))
 
 echo "============================================================"
-echo "  ALL 15 EXPERIMENTS COMPLETE"
+echo "  ALL ${RUN} EXPERIMENTS COMPLETE (29 planned)"
 echo "  Total time: ${MINUTES}m ${SECONDS}s"
 echo "  Results in: ${RESULTS}/"
 echo "============================================================"

@@ -69,13 +69,26 @@ def check_report_structure(report: dict) -> Check:
 
 
 def check_rebuilds_executing(report: dict) -> Check:
-    """For rule-based engines, verify rebuilds actually execute (duration grows)."""
+    """For rule-based engines, verify rebuilds actually execute (duration grows).
+    
+    Respects suppress_engine_rebuilds: when True, the engine labels days as
+    full_rebuild but they run as incremental. Flat duration is expected.
+    """
     engine = report.get("config", {}).get("decision_engine_mode", "")
     daily = report.get("daily_results", [])
+    suppressed = report.get("config", {}).get("suppress_engine_rebuilds", False)
+    rebuild_every = report.get("config", {}).get("rebuild_every_n_days", None)
+
     if engine != "rule" or not daily:
         return Check("Rebuild execution", "pass", f"Engine is '{engine}', not applicable")
 
     rebuild_days = [d for d in daily if d.get("update_decision") == "full_rebuild"]
+
+    # If rebuilds are suppressed, engine labels are informational only
+    if suppressed and not rebuild_every:
+        return Check("Rebuild execution", "pass",
+            f"{len(rebuild_days)} rebuild(s) labeled by engine (suppressed by --no-rebuilds, running as incremental)")
+
     if not rebuild_days:
         return Check("Rebuild execution", "warn", "Rule-based engine but zero rebuilds recorded")
 
@@ -227,10 +240,17 @@ def check_dimensions_nonzero(report: dict) -> Check:
     if engine != "adaptive":
         return Check("Graph dimensions", "pass", "Not applicable (non-adaptive engine)")
 
-    # Check if any day has dimension data in gim_metrics
+    # Dimensions are stored at gim_metrics.graph_dimensions.{field}
     has_dims = False
+    sample_dims = {}
     for d in daily:
         gim = d.get("gim_metrics", {})
+        dims = gim.get("graph_dimensions", {})
+        if dims.get("singleton_ratio", 0) > 0 or dims.get("modularity", 0) > 0:
+            has_dims = True
+            sample_dims = dims
+            break
+        # Also check flat path for older report formats
         if gim.get("singleton_ratio", 0) > 0 or gim.get("modularity", 0) > 0:
             has_dims = True
             break
@@ -239,7 +259,11 @@ def check_dimensions_nonzero(report: dict) -> Check:
         return Check("Graph dimensions", "warn",
             "No graph dimension data found in daily results",
             "The adaptive engine needs dimensions for Level 3 (Context-Aware). Check DimensionTracker queries.")
-    return Check("Graph dimensions", "pass", "Dimension data present in daily results")
+
+    detail = ""
+    if sample_dims:
+        detail = f" (modularity={sample_dims.get('modularity', 0):.3f}, singleton_ratio={sample_dims.get('singleton_ratio', 0):.1%})"
+    return Check("Graph dimensions", "pass", f"Dimension data present in daily results{detail}")
 
 
 def check_algorithm_diversity(report: dict) -> Check:
@@ -407,31 +431,78 @@ def cross_validate(validations: List[ExperimentValidation], reports: List[dict])
             checks.append(Check(f"Cross-experiment org F1 ({num_days}d)", "pass",
                 f"Org F1 consistent at {vals[0]:.4f} across {len(org_f1s)} experiments ({num_days} days)"))
 
-    # Rule-based should outperform adaptive (if both present at same threshold)
+    # Rule-based should outperform adaptive when comparing like-for-like
+    # Only compare experiments from the same group (matching name prefix) and rebuild config
+    def get_group_prefix(name):
+        """Extract experiment group from name."""
+        for prefix in ['comparison_', 'threshold_', 'algo_', 'rebuild_', 'sched_', 'ablation_']:
+            if name.startswith(prefix):
+                return prefix.rstrip('_')
+        return None
+
+    seen_pairs = set()
     for v1, r1 in zip(validations, reports):
         if r1.get("config", {}).get("decision_engine_mode") != "rule":
             continue
         t1 = r1.get("config", {}).get("person_similarity_threshold", 0)
+        r1_suppressed = r1.get("config", {}).get("suppress_engine_rebuilds", False)
+        r1_scheduled = r1.get("config", {}).get("rebuild_every_n_days", None)
+        r1_group = get_group_prefix(v1.name)
+
         for v2, r2 in zip(validations, reports):
             if r2.get("config", {}).get("decision_engine_mode") != "adaptive":
                 continue
             t2 = r2.get("config", {}).get("person_similarity_threshold", 0)
-            if abs(t1 - t2) < 0.005:
-                rf1 = r1.get("person_quality", {}).get("f1", 0)
-                af1 = r2.get("person_quality", {}).get("f1", 0)
-                gap = rf1 - af1
+            r2_suppressed = r2.get("config", {}).get("suppress_engine_rebuilds", False)
+            r2_scheduled = r2.get("config", {}).get("rebuild_every_n_days", None)
+            r2_group = get_group_prefix(v2.name)
+
+            # Only compare experiments at same threshold, same rebuild config, same group
+            if abs(t1 - t2) > 0.005:
+                continue
+            if r1_suppressed != r2_suppressed or r1_scheduled != r2_scheduled:
+                continue
+            if r1_group != r2_group:
+                continue
+
+            # Avoid duplicate pair checks
+            pair_key = (v1.filename, v2.filename)
+            if pair_key in seen_pairs:
+                continue
+            seen_pairs.add(pair_key)
+
+            rf1 = r1.get("person_quality", {}).get("f1", 0)
+            af1 = r2.get("person_quality", {}).get("f1", 0)
+            gap = rf1 - af1
+
+            # Expected gap depends on whether rebuilds are active
+            has_rebuilds = not r1_suppressed or r1_scheduled
+            label = f"Rule vs Adaptive @ {t1:.2f}"
+            if r1_group:
+                label += f" ({r1_group})"
+            if r1_suppressed:
+                label += " [incremental-only]"
+
+            if has_rebuilds:
+                # With rebuilds, rule should outperform by 3-6pp
                 if gap < 0:
-                    checks.append(Check(f"Rule vs Adaptive @ {t1:.2f}",
-                        "warn",
+                    checks.append(Check(label, "warn",
                         f"Adaptive (F1={af1:.4f}) outperforms Rule (F1={rf1:.4f}) — unexpected if rule has rebuilds",
                         "Rule-based with rebuilds should have higher F1 due to recall gains."))
                 elif gap < 0.02:
-                    checks.append(Check(f"Rule vs Adaptive @ {t1:.2f}",
-                        "warn",
-                        f"Gap is only +{gap*100:.1f}pp (expected 3.8-6.0pp). Rebuilds may not be fully effective."))
+                    checks.append(Check(label, "warn",
+                        f"Gap is only +{gap*100:.1f}pp (expected 3-6pp with rebuilds). Rebuilds may not be fully effective."))
                 else:
-                    checks.append(Check(f"Rule vs Adaptive @ {t1:.2f}", "pass",
+                    checks.append(Check(label, "pass",
                         f"Rule outperforms by +{gap*100:.1f}pp (Rule={rf1:.4f}, Adaptive={af1:.4f})"))
+            else:
+                # Without rebuilds (incremental-only), gap should be small (algorithm effect only)
+                if abs(gap) > 0.03:
+                    checks.append(Check(label, "warn",
+                        f"Gap is {gap*100:+.1f}pp (Rule={rf1:.4f}, Adaptive={af1:.4f}) — expected <3pp in incremental-only mode"))
+                else:
+                    checks.append(Check(label, "pass",
+                        f"Gap is {gap*100:+.1f}pp (Rule={rf1:.4f}, Adaptive={af1:.4f}) — consistent with incremental-only mode"))
 
     return checks
 
