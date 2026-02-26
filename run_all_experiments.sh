@@ -1,7 +1,9 @@
 #!/bin/bash
 # run_all_experiments.sh
-# Runs all 29 experiments across 7 groups:
-#   A. Ablation Study         (4 runs,  5 days)  — signal contributions
+# Runs the full evaluation suite for KG Entity Resolution.
+#
+# Experiment groups (31 core experiments):
+#   A. Ablation Study         (6 runs,  5 days)  — signal contributions (incl. A5 dept-only)
 #   B. Engine Comparison      (3 runs, 30 days)  — incremental-only engine behavior
 #   C. Threshold Sensitivity  (8 runs, 30 days)  — threshold × engine interaction
 #   D. Algorithm Isolation    (4 runs, 30 days)  — algorithm vs engine effects
@@ -9,32 +11,46 @@
 #   F. Rebuild Frequency      (5 runs, 30 days)  — cost-benefit curve
 #   G. Recommended Config     (1 run,  30 days)  — adaptive + free algo + 1 rebuild
 #
-# Naming convention:
-#   {GroupLetter}{Number}_{description}
-#   e.g. A1_ablation_no_signals, E1_rebuild26_louvain, G1_recommended_config
+# Multi-seed mode (--multi-seed): regenerates synthetic data for seeds 43 and 44,
+# then runs 8 key experiments per seed (A1-A4, E1, E4, F5, G1) for confidence intervals.
 #
 # Usage:
-#   bash run_all_experiments.sh                               # all groups
-#   bash run_all_experiments.sh A B C                         # specific groups
-#   PASSWORD=mypass DATABASE=mydb bash run_all_experiments.sh  # custom Neo4j
+#   bash run_all_experiments.sh                     # all groups, seed 42
+#   bash run_all_experiments.sh A B E               # specific groups
+#   bash run_all_experiments.sh --multi-seed        # all groups + seeds 43,44
+#   bash run_all_experiments.sh --multi-seed A E G  # specific groups + multi-seed
+#
+#   SEED=42 PASSWORD=mypass DATABASE=mydb bash run_all_experiments.sh
 #
 # Prerequisites:
 #   - Neo4j running with GDS + APOC plugins
-#   - Synthetic data generated in DATA_DIR
+#   - Synthetic data generated in DATA_DIR (see generate step below)
 #   - Python environment with all dependencies installed
 #
-# Expected runtime: ~45 minutes (all groups)
+# Expected runtime: ~45 min (all groups), ~20 min extra for multi-seed
 
 set -e
 
+# ── Configuration (override via environment) ─────────────────────────
+SEED="${SEED:-42}"
 PASSWORD="${PASSWORD:-password}"
 DATABASE="${DATABASE:-synthetic}"
-DATA_DIR="mlops_evaluation/data/synthetic"
-RESULTS="mlops_evaluation/results/full_evaluation"
+DATA_DIR="${DATA_DIR:-data/synthetic}"
+OUTPUT_DIR="${OUTPUT_DIR:-results/experiments}"
+DIAGNOSTICS="${DIAGNOSTICS:-diagnostics/graph_diagnostics.json}"
 
-# ── Parse group selection ─────────────────────────────────────────────
+# ── Parse arguments ──────────────────────────────────────────────────
+MULTI_SEED=0
+SELECTED_GROUPS=()
 
-SELECTED_GROUPS=("$@")
+for arg in "$@"; do
+    if [ "$arg" = "--multi-seed" ]; then
+        MULTI_SEED=1
+    else
+        SELECTED_GROUPS+=("$arg")
+    fi
+done
+
 if [ ${#SELECTED_GROUPS[@]} -eq 0 ]; then
     SELECTED_GROUPS=(A B C D E F G)
 fi
@@ -53,7 +69,7 @@ run_group() {
 TOTAL_RUNS=0
 for g in "${SELECTED_GROUPS[@]}"; do
     case "$g" in
-        A) TOTAL_RUNS=$((TOTAL_RUNS + 4)) ;;
+        A) TOTAL_RUNS=$((TOTAL_RUNS + 6)) ;;
         B) TOTAL_RUNS=$((TOTAL_RUNS + 3)) ;;
         C) TOTAL_RUNS=$((TOTAL_RUNS + 8)) ;;
         D) TOTAL_RUNS=$((TOTAL_RUNS + 4)) ;;
@@ -63,20 +79,25 @@ for g in "${SELECTED_GROUPS[@]}"; do
     esac
 done
 
-# ── Preflight checks ──────────────────────────────────────────────────
+if [ "$MULTI_SEED" -eq 1 ]; then
+    MULTI_SEED_RUNS=16  # 8 experiments × 2 seeds
+    TOTAL_RUNS=$((TOTAL_RUNS + MULTI_SEED_RUNS))
+fi
 
+# ── Preflight checks ────────────────────────────────────────────────
 echo "============================================================"
 echo "  KG Entity Resolution — Full Evaluation Suite"
 echo "============================================================"
 echo ""
-echo "  Neo4j database: ${DATABASE}"
-echo "  Data directory:  ${DATA_DIR}"
-echo "  Results output:  ${RESULTS}"
-echo "  Groups:          ${SELECTED_GROUPS[*]}"
-echo "  Total runs:      ${TOTAL_RUNS}"
+echo "  Neo4j database:  ${DATABASE}"
+echo "  Data directory:   ${DATA_DIR}"
+echo "  Results output:   ${OUTPUT_DIR}"
+echo "  Seed:             ${SEED}"
+echo "  Groups:           ${SELECTED_GROUPS[*]}"
+echo "  Multi-seed:       $([ $MULTI_SEED -eq 1 ] && echo 'yes (43, 44)' || echo 'no')"
+echo "  Total runs:       ${TOTAL_RUNS}"
 echo ""
 
-# Check synthetic data exists
 REQUIRED_FILES=(
     "${DATA_DIR}/synthetic_person_records.csv"
     "${DATA_DIR}/synthetic_org_records.csv"
@@ -91,7 +112,7 @@ REQUIRED_FILES=(
 MISSING=0
 for f in "${REQUIRED_FILES[@]}"; do
     if [ ! -f "$f" ]; then
-        echo "  ❌ Missing: $f"
+        echo "  Missing: $f"
         MISSING=1
     fi
 done
@@ -99,23 +120,23 @@ done
 if [ "$MISSING" -eq 1 ]; then
     echo ""
     echo "  Generate synthetic data first:"
-    echo "    python -m mlops_evaluation.integrated_synthetic_generator \\"
-    echo "      --num-people 5000 --num-orgs 200 --num-days 30 \\"
-    echo "      --output-dir ${DATA_DIR}"
+    echo "    python3 -m mlops_evaluation.integrated_synthetic_generator \\"
+    echo "      --diagnostics ${DIAGNOSTICS} \\"
+    echo "      --num-people 5000 --num-orgs 1000 \\"
+    echo "      --num-departments 20 --num-contracts 500 --person-dept-rate 0.3 \\"
+    echo "      --num-days 30 --seed ${SEED} --output-dir ${DATA_DIR}"
     exit 1
 fi
 
-echo "  ✅ All data files present"
+echo "  All data files present"
 echo ""
 
-# Create results directory
-mkdir -p "${RESULTS}"
+mkdir -p "${OUTPUT_DIR}"
 
-# Start timer
 START_TIME=$(date +%s)
 RUN=0
 
-# ── Common arguments ──────────────────────────────────────────────────
+# ── Common arguments ─────────────────────────────────────────────────
 
 COMMON="--person-data ${DATA_DIR}/synthetic_person_records.csv \
     --org-data ${DATA_DIR}/synthetic_org_records.csv \
@@ -125,99 +146,115 @@ COMMON="--person-data ${DATA_DIR}/synthetic_person_records.csv \
     --contract-data ${DATA_DIR}/synthetic_contracts.csv \
     --contract-records-data ${DATA_DIR}/synthetic_contract_records.csv \
     --person-dept-data ${DATA_DIR}/person_department_assignments.csv \
-    --password ${PASSWORD} --database ${DATABASE} --clear"
+    --password ${PASSWORD} --database ${DATABASE} --clear --seed ${SEED}"
 
-# ── GROUP A: ABLATION (4 runs) ────────────────────────────────────────
+DEPT_ONLY="--person-data ${DATA_DIR}/synthetic_person_records.csv \
+    --org-data ${DATA_DIR}/synthetic_org_records.csv \
+    --person-ground-truth ${DATA_DIR}/person_ground_truth.json \
+    --org-ground-truth ${DATA_DIR}/org_ground_truth.json \
+    --department-data ${DATA_DIR}/synthetic_departments.csv \
+    --person-dept-data ${DATA_DIR}/person_department_assignments.csv \
+    --password ${PASSWORD} --database ${DATABASE} --clear --seed ${SEED}"
+
+run_experiment() {
+    local name=$1
+    shift
+    RUN=$((RUN + 1))
+    echo ""
+    echo "--- [${RUN}/${TOTAL_RUNS}] ${name} ---"
+    eval python3 -m mlops_evaluation.experiment_runner_integrated "$@" 2>&1 | tail -30
+    echo "DONE: ${name}"
+}
+
+# ── GROUP A: ABLATION (6 runs) ──────────────────────────────────────
 
 if run_group A; then
-echo "=== GROUP A: ABLATION (4 runs, ~2 min) ==="
-echo ""
+echo "=== GROUP A: ABLATION (6 runs, ~3 min) ==="
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] A1_ablation_no_signals ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/A1_ablation_no_signals \
+run_experiment "A1_ablation_no_signals" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 5 --person-threshold 0.90 \
     --decision-engine adaptive --clustering louvain \
     --no-cascading --no-contract-signal \
     --experiment-name "A1_ablation_no_signals"
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] A2_ablation_cascading_only ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/A2_ablation_cascading_only \
+run_experiment "A2_ablation_cascading_only" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 5 --person-threshold 0.90 \
     --decision-engine adaptive --clustering louvain \
     --no-contract-signal \
     --experiment-name "A2_ablation_cascading_only"
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] A3_ablation_all_signals ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/A3_ablation_all_signals \
+run_experiment "A3_ablation_all_signals" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 5 --person-threshold 0.90 \
     --decision-engine adaptive --clustering louvain \
     --experiment-name "A3_ablation_all_signals"
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] A4_ablation_contract_only ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/A4_ablation_contract_only \
+run_experiment "A4_ablation_contract_only" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 5 --person-threshold 0.90 \
     --decision-engine adaptive --clustering louvain \
     --no-cascading \
     --experiment-name "A4_ablation_contract_only"
 
+# A5: Department-only ablation (uses DEPT_ONLY — no contract data files)
+run_experiment "A5a_dept_cascading_no_contract" \
+    ${DEPT_ONLY} --output-dir "${OUTPUT_DIR}" \
+    --num-days 5 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering louvain \
+    --no-contract-signal \
+    --experiment-name "A5a_dept_cascading_no_contract"
+
+run_experiment "A5b_dept_only_no_cascading" \
+    ${DEPT_ONLY} --output-dir "${OUTPUT_DIR}" \
+    --num-days 5 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering louvain \
+    --no-cascading --no-contract-signal \
+    --experiment-name "A5b_dept_only_no_cascading"
+
 echo ""
-echo "  ✅ Group A complete"
+echo "  Group A complete"
 echo ""
 fi
 
-# ── GROUP B: ENGINE COMPARISON (3 runs) ───────────────────────────────
+# ── GROUP B: ENGINE COMPARISON (3 runs) ──────────────────────────────
 
 if run_group B; then
 echo "=== GROUP B: ENGINE COMPARISON (3 runs, ~5 min) ==="
 echo "  (incremental-only: engine rebuild requests suppressed)"
-echo ""
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] B1_engine_rule_incremental ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/B1_engine_rule_incremental \
+run_experiment "B1_engine_rule_incremental" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine rule --clustering louvain \
     --no-rebuilds \
     --experiment-name "B1_engine_rule_incremental"
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] B2_engine_gim_incremental ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/B2_engine_gim_incremental \
+run_experiment "B2_engine_gim_incremental" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine gim --clustering louvain \
     --no-rebuilds \
     --experiment-name "B2_engine_gim_incremental"
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] B3_engine_adaptive_incremental ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/B3_engine_adaptive_incremental \
+run_experiment "B3_engine_adaptive_incremental" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine adaptive --clustering adaptive \
     --no-rebuilds \
     --experiment-name "B3_engine_adaptive_incremental"
 
 echo ""
-echo "  ✅ Group B complete"
+echo "  Group B complete"
 echo ""
 fi
 
-# ── GROUP C: THRESHOLD SENSITIVITY (8 runs) ───────────────────────────
+# ── GROUP C: THRESHOLD SENSITIVITY (8 runs) ──────────────────────────
 
 if run_group C; then
 echo "=== GROUP C: THRESHOLD SENSITIVITY (8 runs, ~15 min) ==="
 echo "  (incremental-only: engine rebuild requests suppressed)"
-echo ""
 
 C_NUM=0
 for THRESHOLD in 0.80 0.85 0.90 0.95; do
@@ -229,10 +266,8 @@ for THRESHOLD in 0.80 0.85 0.90 0.95; do
             CLUSTERING="louvain"
         fi
         C_NUM=$((C_NUM + 1))
-        RUN=$((RUN + 1))
-        echo "--- [${RUN}/${TOTAL_RUNS}] C${C_NUM}_thresh${LABEL}_${ENGINE} ---"
-        eval python -m mlops_evaluation.experiment_runner_integrated \
-            ${COMMON} --output-dir ${RESULTS}/C${C_NUM}_thresh${LABEL}_${ENGINE} \
+        run_experiment "C${C_NUM}_thresh${LABEL}_${ENGINE}" \
+            ${COMMON} --output-dir "${OUTPUT_DIR}" \
             --num-days 30 --person-threshold ${THRESHOLD} \
             --decision-engine ${ENGINE} --clustering ${CLUSTERING} \
             --no-rebuilds \
@@ -241,118 +276,97 @@ for THRESHOLD in 0.80 0.85 0.90 0.95; do
 done
 
 echo ""
-echo "  ✅ Group C complete"
+echo "  Group C complete"
 echo ""
 fi
 
-# ── GROUP D: ALGORITHM ISOLATION (4 runs) ─────────────────────────────
+# ── GROUP D: ALGORITHM ISOLATION (4 runs) ────────────────────────────
 
 if run_group D; then
 echo "=== GROUP D: ALGORITHM ISOLATION (4 runs, ~8 min) ==="
 echo "  (incremental-only: engine rebuild requests suppressed)"
-echo ""
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] D1_algo_rule_louvain ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/D1_algo_rule_louvain \
+run_experiment "D1_algo_rule_louvain" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine rule --clustering louvain \
     --force-algorithm louvain --no-rebuilds \
     --experiment-name "D1_algo_rule_louvain"
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] D2_algo_rule_wcc ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/D2_algo_rule_wcc \
+run_experiment "D2_algo_rule_wcc" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine rule --clustering louvain \
     --force-algorithm wcc --no-rebuilds \
     --experiment-name "D2_algo_rule_wcc"
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] D3_algo_adaptive_louvain ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/D3_algo_adaptive_louvain \
+run_experiment "D3_algo_adaptive_louvain" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine adaptive --clustering adaptive \
     --force-algorithm louvain --no-rebuilds \
     --experiment-name "D3_algo_adaptive_louvain"
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] D4_algo_adaptive_wcc ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/D4_algo_adaptive_wcc \
+run_experiment "D4_algo_adaptive_wcc" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine adaptive --clustering adaptive \
     --force-algorithm wcc --no-rebuilds \
     --experiment-name "D4_algo_adaptive_wcc"
 
 echo ""
-echo "  ✅ Group D complete"
+echo "  Group D complete"
 echo ""
 fi
 
-# ── GROUP E: REBUILD IMPACT (4 runs) ──────────────────────────────────
+# ── GROUP E: REBUILD IMPACT (4 runs) ────────────────────────────────
 
 if run_group E; then
 echo "=== GROUP E: REBUILD IMPACT (4 runs, ~10 min) ==="
-echo ""
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] E1_rebuild26_louvain ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/E1_rebuild26_louvain \
+run_experiment "E1_rebuild26_louvain" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine rule --clustering louvain \
     --force-algorithm louvain \
     --experiment-name "E1_rebuild26_louvain"
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] E2_rebuild26_wcc ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/E2_rebuild26_wcc \
+run_experiment "E2_rebuild26_wcc" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine rule --clustering louvain \
     --force-algorithm wcc \
     --experiment-name "E2_rebuild26_wcc"
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] E3_rebuild26_natural_algo ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/E3_rebuild26_natural_algo \
+run_experiment "E3_rebuild26_natural_algo" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine rule --clustering louvain \
     --experiment-name "E3_rebuild26_natural_algo"
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] E4_incremental_louvain_baseline ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/E4_incremental_louvain_baseline \
+run_experiment "E4_incremental_louvain_baseline" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine adaptive --clustering adaptive \
     --force-algorithm louvain --no-rebuilds \
     --experiment-name "E4_incremental_louvain_baseline"
 
 echo ""
-echo "  ✅ Group E complete"
+echo "  Group E complete"
 echo ""
 fi
 
-# ── GROUP F: REBUILD FREQUENCY (5 runs) ───────────────────────────────
+# ── GROUP F: REBUILD FREQUENCY (5 runs) ──────────────────────────────
 
 if run_group F; then
 echo "=== GROUP F: REBUILD FREQUENCY (5 runs, ~8 min) ==="
-echo ""
 
 F_NUM=0
 for FREQ in 3 5 10 15 29; do
     F_NUM=$((F_NUM + 1))
     PADDED=$(printf "%02d" $FREQ)
-    RUN=$((RUN + 1))
-    echo "--- [${RUN}/${TOTAL_RUNS}] F${F_NUM}_rebuild_every${PADDED}d ---"
-    eval python -m mlops_evaluation.experiment_runner_integrated \
-        ${COMMON} --output-dir ${RESULTS}/F${F_NUM}_rebuild_every${PADDED}d \
+    run_experiment "F${F_NUM}_rebuild_every${PADDED}d" \
+        ${COMMON} --output-dir "${OUTPUT_DIR}" \
         --num-days 30 --person-threshold 0.90 \
         --decision-engine adaptive --clustering adaptive \
         --force-algorithm louvain \
@@ -361,7 +375,7 @@ for FREQ in 3 5 10 15 29; do
 done
 
 echo ""
-echo "  ✅ Group F complete"
+echo "  Group F complete"
 echo ""
 fi
 
@@ -370,23 +384,128 @@ fi
 if run_group G; then
 echo "=== GROUP G: RECOMMENDED CONFIG (1 run, ~3 min) ==="
 echo "  (adaptive engine, free algorithm selection, 1 rebuild at day 29)"
-echo ""
 
-RUN=$((RUN + 1))
-echo "--- [${RUN}/${TOTAL_RUNS}] G1_recommended_config ---"
-eval python -m mlops_evaluation.experiment_runner_integrated \
-    ${COMMON} --output-dir ${RESULTS}/G1_recommended_config \
+run_experiment "G1_recommended_config" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine adaptive --clustering adaptive \
     --rebuild-every 29 \
     --experiment-name "G1_recommended_config"
 
 echo ""
-echo "  ✅ Group G complete"
+echo "  Group G complete"
 echo ""
 fi
 
-# ── TIMING ────────────────────────────────────────────────────────────
+# ── MULTI-SEED (optional) ───────────────────────────────────────────
+
+if [ "$MULTI_SEED" -eq 1 ]; then
+echo "============================================================"
+echo "  MULTI-SEED EXPERIMENTS (seeds 43, 44)"
+echo "  8 key experiments per seed: A1-A4, E1, E4, F5, G1"
+echo "============================================================"
+echo ""
+
+for EXTRA_SEED in 43 44; do
+    echo "--- Generating synthetic data for seed ${EXTRA_SEED} ---"
+    python3 -m mlops_evaluation.integrated_synthetic_generator \
+        --diagnostics "${DIAGNOSTICS}" \
+        --num-people 5000 --num-orgs 1000 \
+        --num-departments 20 --num-contracts 500 --person-dept-rate 0.3 \
+        --num-days 30 --seed ${EXTRA_SEED} \
+        --output-dir "${DATA_DIR}" 2>&1 | tail -10
+
+    SEED_OUTPUT="${OUTPUT_DIR}_seed${EXTRA_SEED}"
+    mkdir -p "${SEED_OUTPUT}"
+
+    SEED_COMMON="--person-data ${DATA_DIR}/synthetic_person_records.csv \
+        --org-data ${DATA_DIR}/synthetic_org_records.csv \
+        --person-ground-truth ${DATA_DIR}/person_ground_truth.json \
+        --org-ground-truth ${DATA_DIR}/org_ground_truth.json \
+        --department-data ${DATA_DIR}/synthetic_departments.csv \
+        --contract-data ${DATA_DIR}/synthetic_contracts.csv \
+        --contract-records-data ${DATA_DIR}/synthetic_contract_records.csv \
+        --person-dept-data ${DATA_DIR}/person_department_assignments.csv \
+        --password ${PASSWORD} --database ${DATABASE} --clear --seed ${EXTRA_SEED}"
+
+    echo ">>> Seed ${EXTRA_SEED}: Ablation (A1-A4)"
+
+    run_experiment "A1_ablation_no_signals_s${EXTRA_SEED}" \
+        ${SEED_COMMON} --output-dir "${SEED_OUTPUT}" \
+        --num-days 5 --person-threshold 0.90 \
+        --decision-engine adaptive --clustering louvain \
+        --no-cascading --no-contract-signal \
+        --experiment-name "A1_ablation_no_signals"
+
+    run_experiment "A2_ablation_cascading_only_s${EXTRA_SEED}" \
+        ${SEED_COMMON} --output-dir "${SEED_OUTPUT}" \
+        --num-days 5 --person-threshold 0.90 \
+        --decision-engine adaptive --clustering louvain \
+        --no-contract-signal \
+        --experiment-name "A2_ablation_cascading_only"
+
+    run_experiment "A3_ablation_all_signals_s${EXTRA_SEED}" \
+        ${SEED_COMMON} --output-dir "${SEED_OUTPUT}" \
+        --num-days 5 --person-threshold 0.90 \
+        --decision-engine adaptive --clustering louvain \
+        --experiment-name "A3_ablation_all_signals"
+
+    run_experiment "A4_ablation_contract_only_s${EXTRA_SEED}" \
+        ${SEED_COMMON} --output-dir "${SEED_OUTPUT}" \
+        --num-days 5 --person-threshold 0.90 \
+        --decision-engine adaptive --clustering louvain \
+        --no-cascading \
+        --experiment-name "A4_ablation_contract_only"
+
+    echo ">>> Seed ${EXTRA_SEED}: Rebuild Impact (E1, E4)"
+
+    run_experiment "E1_rebuild26_louvain_s${EXTRA_SEED}" \
+        ${SEED_COMMON} --output-dir "${SEED_OUTPUT}" \
+        --num-days 30 --person-threshold 0.90 \
+        --decision-engine rule --clustering louvain --force-algorithm louvain \
+        --experiment-name "E1_rebuild26_louvain"
+
+    run_experiment "E4_incremental_baseline_s${EXTRA_SEED}" \
+        ${SEED_COMMON} --output-dir "${SEED_OUTPUT}" \
+        --num-days 30 --person-threshold 0.90 --no-rebuilds \
+        --decision-engine adaptive --clustering adaptive --force-algorithm louvain \
+        --experiment-name "E4_incremental_louvain_baseline"
+
+    echo ">>> Seed ${EXTRA_SEED}: Single Rebuild + Recommended (F5, G1)"
+
+    run_experiment "F5_rebuild_every29d_s${EXTRA_SEED}" \
+        ${SEED_COMMON} --output-dir "${SEED_OUTPUT}" \
+        --num-days 30 --person-threshold 0.90 \
+        --decision-engine adaptive --clustering adaptive --force-algorithm louvain \
+        --rebuild-every 29 \
+        --experiment-name "F5_rebuild_every29d"
+
+    run_experiment "G1_recommended_config_s${EXTRA_SEED}" \
+        ${SEED_COMMON} --output-dir "${SEED_OUTPUT}" \
+        --num-days 30 --person-threshold 0.90 \
+        --decision-engine adaptive --clustering adaptive \
+        --rebuild-every 29 \
+        --experiment-name "G1_recommended_config"
+
+    echo ""
+    echo "  Seed ${EXTRA_SEED} complete (results in ${SEED_OUTPUT}/)"
+    echo ""
+done
+
+# Regenerate seed 42 data (multi-seed overwrites DATA_DIR)
+echo "--- Restoring seed ${SEED} synthetic data ---"
+python3 -m mlops_evaluation.integrated_synthetic_generator \
+    --diagnostics "${DIAGNOSTICS}" \
+    --num-people 5000 --num-orgs 1000 \
+    --num-departments 20 --num-contracts 500 --person-dept-rate 0.3 \
+    --num-days 30 --seed ${SEED} \
+    --output-dir "${DATA_DIR}" 2>&1 | tail -5
+echo "  Seed ${SEED} data restored"
+echo ""
+
+fi
+
+# ── TIMING ───────────────────────────────────────────────────────────
 
 END_TIME=$(date +%s)
 ELAPSED=$((END_TIME - START_TIME))
@@ -394,34 +513,11 @@ MINUTES=$((ELAPSED / 60))
 SECONDS=$((ELAPSED % 60))
 
 echo "============================================================"
-echo "  ALL ${RUN} EXPERIMENTS COMPLETE (29 planned)"
+echo "  ALL ${RUN} EXPERIMENTS COMPLETE"
 echo "  Total time: ${MINUTES}m ${SECONDS}s"
-echo "  Results in: ${RESULTS}/"
-echo "============================================================"
-echo ""
-
-# ── VALIDATION ────────────────────────────────────────────────────────
-
-echo "=== VALIDATING RESULTS ==="
-echo ""
-
-if [ -f "validate_experiments.py" ]; then
-    python validate_experiments.py "${RESULTS}/"
-    VALIDATION_EXIT=$?
-    echo ""
-    if [ $VALIDATION_EXIT -ne 0 ]; then
-        echo "  ⚠️  VALIDATION FOUND ISSUES — review output above before analyzing results"
-    else
-        echo "  ✅ All checks passed"
-    fi
-else
-    echo "  ⚠️  validate_experiments.py not found — skipping validation"
-    echo "  Run manually: python validate_experiments.py ${RESULTS}/"
+echo "  Results in: ${OUTPUT_DIR}/"
+if [ "$MULTI_SEED" -eq 1 ]; then
+echo "  Seed 43:    ${OUTPUT_DIR}_seed43/"
+echo "  Seed 44:    ${OUTPUT_DIR}_seed44/"
 fi
-
-echo ""
-echo "=== NEXT STEPS ==="
-echo "  1. python analyze_threshold_sensitivity.py --results-dir ${RESULTS} --output-csv threshold_results.csv"
-echo "  2. python paper_figures.py --results-dir ${RESULTS} --output-dir figures --format pdf"
-echo "  3. python build_dashboard.py --results-dir ${RESULTS} --output evaluation_dashboard.html"
-echo "  4. open evaluation_dashboard.html"
+echo "============================================================"

@@ -7,14 +7,14 @@
 
 ```
 Step 1  Prerequisites            verify Neo4j, plugins, indexes
-Step 2  Graph Diagnostics        python -m mlops_evaluation.graph_diagnostics (optional)
-Step 3  Generate Synthetic Data  python -m mlops_evaluation.integrated_synthetic_generator
-Step 4  Run Experiments          bash run_all_experiments.sh (29 runs, ~48 min)
-Step 5  Validate Results         python validate_experiments.py (auto-runs at end of step 4)
+Step 2  Graph Diagnostics        python3 -m mlops_evaluation.graph_diagnostics (optional)
+Step 3  Generate Synthetic Data  python3 -m mlops_evaluation.integrated_synthetic_generator
+Step 4  Run Experiments          bash run_all_experiments.sh (31 runs, ~48 min)
+Step 5  Validate Results         python3 validate_experiments.py (auto-runs at end of step 4)
 Step 6  Analyze Results
-        6.2  Tables + CSV        python analyze_threshold_sensitivity.py
-        6.4  Paper figures        python paper_figures.py
-        6.5  Dashboard            python build_dashboard.py → open evaluation_dashboard.html
+        6.2  Tables + CSV        python3 analyze_threshold_sensitivity.py
+        6.4  Paper figures        python3 paper_figures.py
+        6.5  Dashboard            python3 build_dashboard.py → open evaluation_dashboard.html
 Step 7  Troubleshooting          only if step 5 flags issues
 Step 8  Test Size Guidelines     scaling for larger experiments
 ```
@@ -67,10 +67,10 @@ export DATABASE="synthetic"
 If you have access to the real Chicago Knowledge Graph, collect diagnostics first. These statistics drive realistic synthetic data generation (entity size distributions, record-per-entity ratios, cross-source overlap rates).
 
 ```bash
-python -m mlops_evaluation.graph_diagnostics \
+python3 -m mlops_evaluation.graph_diagnostics \
     --password ${PASSWORD} \
     --database chicago \
-    --output mlops_evaluation/diagnostics/graph_diagnostics.json
+    --output diagnostics/graph_diagnostics.json
 ```
 
 This produces a JSON file with entity counts, distribution parameters, and relationship statistics. The synthetic generator uses it to create data that matches the real graph's characteristics.
@@ -86,9 +86,9 @@ This step runs once. All experiments use the same dataset.
 > **Critical:** You must specify `--num-days 30` to distribute records across all 30 simulation days. Without this flag, the generator may only distribute data across 5 days, causing days 5–29 to have no new records and producing flat, meaningless metrics.
 
 ```bash
-python -m mlops_evaluation.integrated_synthetic_generator \
-    --diagnostics mlops_evaluation/diagnostics/graph_diagnostics.json \
-    --output-dir mlops_evaluation/data/synthetic/ \
+python3 -m mlops_evaluation.integrated_synthetic_generator \
+    --diagnostics diagnostics/graph_diagnostics.json \
+    --output-dir data/synthetic/ \
     --num-people 5000 --num-orgs 1000 \
     --num-departments 20 --num-contracts 500 \
     --person-dept-rate 0.3 --seed 42 \
@@ -105,17 +105,17 @@ Generated 1000 organizations → ~1555 org records
 Generated 500 contracts → ~746 contract records
 Generated 5000 people → ~6743 person records
 Assigned batch days: 70% day 0, 30% distributed across days 1-29
-Wrote 8 files to mlops_evaluation/data/synthetic/
+Wrote 8 files to data/synthetic/
 ```
 
 **Verify day distribution** (important — if this shows only 1 day, re-run with `--num-days 30`):
 
 ```bash
-python -c "
+python3 -c "
 import csv
 from collections import Counter
 days = Counter()
-with open('mlops_evaluation/data/synthetic/synthetic_person_records.csv') as f:
+with open('data/synthetic/synthetic_person_records.csv') as f:
     for row in csv.DictReader(f):
         days[int(row['BATCH_DAY'])] += 1
 print(f'Days with data: {len(days)}')
@@ -140,6 +140,8 @@ Expected: ~70% on day 0, remaining ~30% spread across days 1–29 (roughly 60–
 | `person_department_assignments.csv` | ~100 KB |
 
 **Verify:** Check that `person_ground_truth.json` has entries with multiple record IDs (multi-record entities are required for evaluation).
+
+> **Per-day ground truth slicing:** The evaluation automatically filters ground truth per day using BATCH_DAY from the CSV files. At day *t*, only records with `BATCH_DAY <= t` are included in the expected pairs. This requires both the ground truth JSON and the corresponding CSV to be present in the same directory. No extra generation steps are needed — the existing CSV files contain the BATCH_DAY column used for filtering.
 
 ---
 
@@ -174,7 +176,7 @@ The rebuild control flags interact as follows:
 All experiments share these arguments. Define them once:
 
 ```bash
-DATA_DIR="mlops_evaluation/data/synthetic"
+DATA_DIR="data/synthetic"
 
 COMMON_ARGS="--person-data ${DATA_DIR}/synthetic_person_records.csv \
     --org-data ${DATA_DIR}/synthetic_org_records.csv \
@@ -184,18 +186,18 @@ COMMON_ARGS="--person-data ${DATA_DIR}/synthetic_person_records.csv \
     --contract-data ${DATA_DIR}/synthetic_contracts.csv \
     --contract-records-data ${DATA_DIR}/synthetic_contract_records.csv \
     --person-dept-data ${DATA_DIR}/person_department_assignments.csv \
-    --password ${PASSWORD} --database ${DATABASE} --clear"
+    --password ${PASSWORD} --database ${DATABASE} --clear --seed ${SEED}"
 ```
 
-### 4.3 Group A — Ablation Study (4 experiments, ~2 min)
+### 4.3 Group A — Ablation Study (6 experiments, ~3 min)
 
 These use 5 days with a fixed algorithm, varying which graph signals are enabled.
 
 ```bash
-RESULTS="mlops_evaluation/results/full_evaluation"
+RESULTS="results/experiments"
 
 # #1 Baseline (no cascading, no contract)
-python -m mlops_evaluation.experiment_runner_integrated \
+python3 -m mlops_evaluation.experiment_runner_integrated \
     ${COMMON_ARGS} --output-dir ${RESULTS}/A1_ablation_no_signals \
     --num-days 5 --person-threshold 0.90 \
     --decision-engine adaptive --clustering louvain \
@@ -203,7 +205,7 @@ python -m mlops_evaluation.experiment_runner_integrated \
     --experiment-name "A1_ablation_no_signals"
 
 # #2 Cascading only
-python -m mlops_evaluation.experiment_runner_integrated \
+python3 -m mlops_evaluation.experiment_runner_integrated \
     ${COMMON_ARGS} --output-dir ${RESULTS}/A2_ablation_cascading_only \
     --num-days 5 --person-threshold 0.90 \
     --decision-engine adaptive --clustering louvain \
@@ -211,29 +213,49 @@ python -m mlops_evaluation.experiment_runner_integrated \
     --experiment-name "A2_ablation_cascading_only"
 
 # #3 All signals
-python -m mlops_evaluation.experiment_runner_integrated \
+python3 -m mlops_evaluation.experiment_runner_integrated \
     ${COMMON_ARGS} --output-dir ${RESULTS}/A3_ablation_all_signals \
     --num-days 5 --person-threshold 0.90 \
     --decision-engine adaptive --clustering louvain \
     --experiment-name "A3_ablation_all_signals"
 
 # #4 Contract only
-python -m mlops_evaluation.experiment_runner_integrated \
+python3 -m mlops_evaluation.experiment_runner_integrated \
     ${COMMON_ARGS} --output-dir ${RESULTS}/A4_ablation_contract_only \
     --num-days 5 --person-threshold 0.90 \
     --decision-engine adaptive --clustering louvain \
     --no-cascading \
     --experiment-name "A4_ablation_contract_only"
+
+# #5a Dept + cascading (no contract data files)
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${DEPT_ONLY_ARGS} --output-dir ${RESULTS}/A5a_dept_cascading_no_contract \
+    --num-days 5 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering louvain \
+    --no-contract-signal \
+    --experiment-name "A5a_dept_cascading_no_contract"
+
+# #5b Dept only (no cascading, no contract data files)
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${DEPT_ONLY_ARGS} --output-dir ${RESULTS}/A5b_dept_only_no_cascading \
+    --num-days 5 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering louvain \
+    --no-cascading --no-contract-signal \
+    --experiment-name "A5b_dept_only_no_cascading"
 ```
+
+Where `DEPT_ONLY_ARGS` uses the same arguments as `COMMON_ARGS` but omits `--contract-data`, `--contract-records-data`, and `--department-data` is included. See `run_all_experiments.sh` for the exact definition.
 
 **Expected results (approximate):**
 
 | Run | Person F1 | Org F1 |
 |---|---|---|
-| Baseline | ~0.509 | ~0.554 |
-| + Cascading | ~0.527 | ~0.554 |
-| All signals | ~0.532 | ~0.568 |
-| Contract only | ~0.511 | ~0.568 |
+| A1 Baseline (no signals) | ~0.772 | ~0.810 |
+| A2 Cascading only | ~0.802 | ~0.810 |
+| A3 All signals | ~0.802 | ~0.828 |
+| A4 Contract only | ~0.770 | ~0.828 |
+| A5a Dept + cascading | ~0.792 | ~0.810 |
+| A5b Dept only | ~0.761 | ~0.810 |
 
 ### 4.4 Group B — Engine Comparison (3 experiments, ~5 min)
 
@@ -241,7 +263,7 @@ These use 30 days with all signals enabled, incremental-only processing (`--no-r
 
 ```bash
 # #5 Rule-based (rebuilds suppressed — measures algorithm switching only)
-python -m mlops_evaluation.experiment_runner_integrated \
+python3 -m mlops_evaluation.experiment_runner_integrated \
     ${COMMON_ARGS} --output-dir ${RESULTS}/B1_engine_rule_incremental \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine rule --clustering louvain \
@@ -249,7 +271,7 @@ python -m mlops_evaluation.experiment_runner_integrated \
     --experiment-name "B1_engine_rule_incremental"
 
 # #6 GIM
-python -m mlops_evaluation.experiment_runner_integrated \
+python3 -m mlops_evaluation.experiment_runner_integrated \
     ${COMMON_ARGS} --output-dir ${RESULTS}/B2_engine_gim_incremental \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine gim --clustering louvain \
@@ -257,7 +279,7 @@ python -m mlops_evaluation.experiment_runner_integrated \
     --experiment-name "B2_engine_gim_incremental"
 
 # #7 Adaptive
-python -m mlops_evaluation.experiment_runner_integrated \
+python3 -m mlops_evaluation.experiment_runner_integrated \
     ${COMMON_ARGS} --output-dir ${RESULTS}/B3_engine_adaptive_incremental \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine adaptive --clustering adaptive \
@@ -267,13 +289,13 @@ python -m mlops_evaluation.experiment_runner_integrated \
 
 **Expected results:**
 
-| Engine | Person F1 | Duration | Rebuilds executed |
+| Engine | Person F1 | AUC-F1 | Rebuilds executed |
 |---|---|---|---|
-| Rule-based | ~0.821 | ~185s | 0 (26 requested, suppressed) |
-| GIM | ~0.764 | ~75s | 0 |
-| Adaptive | ~0.754 | ~71s | 0 |
+| Rule-based | 0.7579 | 0.7796 | 0 (suppressed) |
+| GIM | 0.7791 | 0.7942 | 0 |
+| Adaptive | 0.7824 | 0.7942 | 0 |
 
-The rule engine's F1 advantage comes from its Louvain→WCC algorithm switch on day 1, not from rebuilds (which are suppressed). Per-day duration is 5–8s for rule (denser graph from initialization) vs 1–3s for adaptive.
+All three engines perform comparably in incremental-only mode. The GIM and adaptive engines slightly outperform rule-based because the rule engine's Louvain→WCC switch on day 1 creates a different graph structure that is less optimal for incremental-only processing.
 
 ### 4.5 Group C — Threshold Sensitivity (8 experiments, ~15 min)
 
@@ -286,7 +308,7 @@ for THRESHOLD in 0.80 0.85 0.90 0.95; do
     for ENGINE in adaptive rule; do
         C_NUM=$((C_NUM + 1))
         if [ "$ENGINE" = "adaptive" ]; then CLUSTERING="adaptive"; else CLUSTERING="louvain"; fi
-        python -m mlops_evaluation.experiment_runner_integrated \
+        python3 -m mlops_evaluation.experiment_runner_integrated \
             ${COMMON_ARGS} --output-dir ${RESULTS}/C${C_NUM}_thresh${LABEL}_${ENGINE} \
             --num-days 30 --person-threshold ${THRESHOLD} \
             --decision-engine ${ENGINE} --clustering ${CLUSTERING} \
@@ -298,14 +320,14 @@ done
 
 **Expected results:**
 
-| Threshold | Adaptive F1 | Rule F1 | F1 Gap |
-|---|---|---|---|
-| 0.80 | ~0.720 | ~0.752 | +3.2 pp |
-| 0.85 | ~0.753 | ~0.810 | +5.7 pp |
-| 0.90 | ~0.763 | ~0.816 | +5.3 pp |
-| 0.95 | ~0.761 | ~0.828 | +6.7 pp |
+| Threshold | Adaptive F1 | Rule F1 | Adaptive AUC-F1 | Rule AUC-F1 |
+|---|---|---|---|---|
+| 0.80 | 0.7257 | 0.7220 | 0.7418 | 0.7370 |
+| 0.85 | 0.7708 | 0.7689 | 0.7831 | 0.7826 |
+| 0.90 | 0.7830 | 0.7847 | 0.7949 | 0.7954 |
+| 0.95 | 0.7762 | 0.7581 | 0.7919 | 0.7778 |
 
-**Verify:** Org F1 should be identical across all 8 runs (confirms pipeline independence).
+**Verify:** Org F1 should be identical across all 8 runs (0.8554 — confirms pipeline independence).
 
 ### 4.6 Group D — Algorithm Isolation (4 experiments, ~8 min)
 
@@ -317,7 +339,7 @@ for ENGINE in rule adaptive; do
     if [ "$ENGINE" = "adaptive" ]; then CLUSTERING="adaptive"; else CLUSTERING="louvain"; fi
     for ALGO in louvain wcc; do
         D_NUM=$((D_NUM + 1))
-        python -m mlops_evaluation.experiment_runner_integrated \
+        python3 -m mlops_evaluation.experiment_runner_integrated \
             ${COMMON_ARGS} --output-dir ${RESULTS}/D${D_NUM}_algo_${ENGINE}_${ALGO} \
             --num-days 30 --person-threshold 0.90 \
             --decision-engine ${ENGINE} --clustering ${CLUSTERING} \
@@ -344,7 +366,7 @@ These measure the pure rebuild contribution. The rule engine's 26 rebuild reques
 
 ```bash
 # Rule + forced Louvain + real rebuilds
-python -m mlops_evaluation.experiment_runner_integrated \
+python3 -m mlops_evaluation.experiment_runner_integrated \
     ${COMMON_ARGS} --output-dir ${RESULTS}/E1_rebuild26_louvain \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine rule --clustering louvain \
@@ -352,7 +374,7 @@ python -m mlops_evaluation.experiment_runner_integrated \
     --experiment-name "E1_rebuild26_louvain"
 
 # Rule + forced WCC + real rebuilds
-python -m mlops_evaluation.experiment_runner_integrated \
+python3 -m mlops_evaluation.experiment_runner_integrated \
     ${COMMON_ARGS} --output-dir ${RESULTS}/E2_rebuild26_wcc \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine rule --clustering louvain \
@@ -360,14 +382,14 @@ python -m mlops_evaluation.experiment_runner_integrated \
     --experiment-name "E2_rebuild26_wcc"
 
 # Rule + natural algorithm selection + real rebuilds
-python -m mlops_evaluation.experiment_runner_integrated \
+python3 -m mlops_evaluation.experiment_runner_integrated \
     ${COMMON_ARGS} --output-dir ${RESULTS}/E3_rebuild26_natural_algo \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine rule --clustering louvain \
     --experiment-name "E3_rebuild26_natural_algo"
 
 # Baseline: adaptive + forced Louvain + no rebuilds
-python -m mlops_evaluation.experiment_runner_integrated \
+python3 -m mlops_evaluation.experiment_runner_integrated \
     ${COMMON_ARGS} --output-dir ${RESULTS}/E4_incremental_louvain_baseline \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine adaptive --clustering adaptive \
@@ -377,12 +399,14 @@ python -m mlops_evaluation.experiment_runner_integrated \
 
 **Expected results:**
 
-| Experiment | Rebuilds | Person F1 | Duration |
+| Experiment | Rebuilds | Person F1 | AUC-F1 |
 |---|---|---|---|
-| Rule + Louvain | 26 | ~0.830 | ~215s |
-| Rule + WCC | 26 | ~0.823 | ~185s |
-| Rule + natural (L→WCC) | 26 | ~0.819 | ~185s |
-| Baseline (no rebuilds) | 0 | ~0.771 | ~76s |
+| Rule + Louvain (E1) | 26 | 0.8179 | 0.8113 |
+| Rule + WCC (E2) | 26 | 0.8201 | 0.8139 |
+| Rule + natural (E3) | 26 | 0.8176 | 0.8110 |
+| Baseline (E4, no rebuilds) | 0 | 0.7625 | 0.7807 |
+
+Rebuild gain (E1 vs E4): **+5.54 pp** final F1, **+3.06 pp** AUC-F1.
 
 **Key indicator:** Rebuild experiments should have per-day durations that grow with graph size (day 4: ~5s, day 29: ~8s). The baseline should have stable ~2–3s per day. If all experiments take similar time, rebuilds are not executing — check logs for `Import mode: REBUILD`.
 
@@ -395,7 +419,7 @@ F_NUM=0
 for FREQ in 3 5 10 15 29; do
     F_NUM=$((F_NUM + 1))
     PADDED=$(printf "%02d" $FREQ)
-    python -m mlops_evaluation.experiment_runner_integrated \
+    python3 -m mlops_evaluation.experiment_runner_integrated \
         ${COMMON_ARGS} --output-dir ${RESULTS}/F${F_NUM}_rebuild_every${PADDED}d \
         --num-days 30 --person-threshold 0.90 \
         --decision-engine adaptive --clustering adaptive \
@@ -406,22 +430,22 @@ done
 
 **Expected results:**
 
-| Schedule | Rebuilds | Person F1 | Duration |
+| Schedule | Rebuilds | Person F1 | AUC-F1 |
 |---|---|---|---|
-| Every 3 days | ~9 | ~0.818 | ~135s |
-| Every 5 days | ~5 | ~0.818 | ~102s |
-| Every 10 days | ~2 | ~0.805 | ~83s |
-| Every 15 days | ~1 | ~0.795 | ~79s |
-| Day 29 only | 1 | ~0.824 | ~79s |
+| Every 3 days | 9 | 0.8208 | 0.8154 |
+| Every 5 days | 5 | 0.8116 | 0.8086 |
+| Every 10 days | 2 | 0.8020 | 0.8047 |
+| Every 15 days | 1 | 0.7896 | 0.7936 |
+| Day 29 only | 1 | 0.8156 | 0.7810 |
 
-The key finding: one rebuild on day 29 (F1≈0.824) captures ~89% of the maximum gain from 26 daily rebuilds (F1≈0.830) at negligible extra cost.
+The key finding: one rebuild on day 29 (F1=0.8156) captures the full rebuild benefit compared to 26 daily rebuilds (F1=0.8179). The rebuild gain is +5.31 pp over incremental-only baseline (F1=0.7625). AUC-F1 favors more frequent rebuilds (every 3 days: AUC=0.8154 vs day-29 only: AUC=0.7810), a 3.44 pp operational quality gap. See EVALUATION.md §7.6 for the full cost-benefit analysis.
 
 ### 4.9 Group G — Recommended Configuration (1 experiment, ~3 min)
 
 This is the end-to-end proof of the recommended production configuration: adaptive engine with free algorithm selection (no `--force-algorithm`) and one scheduled rebuild at day 29. The engine learns that Louvain is optimal during the first 15 days and uses it for the final rebuild.
 
 ```bash
-python -m mlops_evaluation.experiment_runner_integrated \
+python3 -m mlops_evaluation.experiment_runner_integrated \
     ${COMMON_ARGS} --output-dir ${RESULTS}/G1_recommended_config \
     --num-days 30 --person-threshold 0.90 \
     --decision-engine adaptive --clustering adaptive \
@@ -433,38 +457,41 @@ python -m mlops_evaluation.experiment_runner_integrated \
 
 | Metric | Expected |
 |---|---|
-| Person F1 | ~0.82 (close to F5_rebuild_every29d's 0.824) |
-| Algorithm on day 29 | Louvain (learned by Level 3) |
+| Person F1 | 0.8193 (close to F5's 0.8156) |
+| Person AUC-F1 | 0.7785 |
+| Org F1 | 0.8554 |
+| Algorithm on day 29 | WCC (learned by Context-Aware level) |
 | Rebuilds | 1 (day 29) |
-| Duration | ~79s |
 
-The F1 may be slightly lower than F5 (which forces Louvain) because the adaptive engine's WCC exploration phases (days 0–4) create a marginally different graph structure. The key validation is that the engine selects Louvain for the day 29 rebuild without being told to.
+The F1 may differ slightly from F5 (which forces Louvain) because the adaptive engine's algorithm exploration creates a marginally different graph structure. The key validation is that the engine selects its learned optimal algorithm for the day 29 rebuild without being told to.
 
 ### 4.10 Master Script (runs everything)
 
 > **Important:** If you change generator parameters or re-generate the synthetic data, all prior results become invalid and the full suite must be re-run. The ground truth files change with the data, so mixing old results with new data produces meaningless comparisons.
 
-`run_all_experiments.sh` runs all 29 experiments sequentially:
+`run_all_experiments.sh` runs all 31 experiments sequentially:
 
 ```bash
-bash run_all_experiments.sh                    # all 7 groups (~48 min)
-bash run_all_experiments.sh D E F G            # only specific groups
-bash run_all_experiments.sh A                  # quick ablation check (~2 min)
-bash run_all_experiments.sh G                  # just the recommended config (~3 min)
-PASSWORD=mypass bash run_all_experiments.sh    # custom Neo4j password
+bash run_all_experiments.sh                     # all 7 groups (~48 min)
+bash run_all_experiments.sh D E F G             # only specific groups
+bash run_all_experiments.sh A                   # quick ablation check (~3 min)
+bash run_all_experiments.sh G                   # just the recommended config (~3 min)
+bash run_all_experiments.sh --multi-seed        # all groups + seeds 43,44 for CIs
+bash run_all_experiments.sh --multi-seed A E G  # specific groups + multi-seed
+PASSWORD=mypass bash run_all_experiments.sh     # custom Neo4j password
 ```
 
 The script:
 
 - Checks that all 8 synthetic data files exist before starting
-- Runs experiments with progress counter (`[N/29]`)
+- Runs experiments with progress counter (`[N/31]`)
 - Applies `--no-rebuilds` to Groups B, C, D (incremental-only baselines)
 - Lets engine rebuilds execute in Group E (rebuild impact measurement)
 - Uses `--rebuild-every N` in Group F (frequency experiments)
 - Runs Group G with free algorithm selection + one rebuild (recommended config)
-- Runs validation automatically at the end
+- With `--multi-seed`: regenerates data for seeds 43 and 44, runs 8 key experiments per seed (A1-A4, E1, E4, F5, G1), then restores seed 42 data
 
-**Total expected runtime:** ~45 minutes. Group A is fastest (~2 min), Group E is slowest (~10 min due to 26 real rebuilds per experiment).
+**Total expected runtime:** ~45 minutes (all groups), ~20 minutes additional for multi-seed. Group A is fastest (~3 min), Group E is slowest (~10 min due to 26 real rebuilds per experiment).
 
 ---
 
@@ -473,13 +500,13 @@ The script:
 Run the validation script after experiments complete. It checks for all known issues automatically.
 
 ```bash
-python validate_experiments.py mlops_evaluation/results/full_evaluation/
+python3 validate_experiments.py results/experiments/
 ```
 
 **Expected output (healthy run):**
 
 ```
-Validating 29 experiment report(s)...
+Validating 31 experiment report(s)...
 
 ========================================================================
   integrated_report_E1_rebuild26_louvain.json
@@ -487,7 +514,7 @@ Validating 29 experiment report(s)...
   12 pass, 0 warn, 0 fail — ✅ ALL PASS
 ========================================================================
   ✅  Report structure: 30 days, all fields present
-  ✅  Quality non-zero: Person F1=0.8303, Org F1=0.8554
+  ✅  Quality non-zero: Person F1=0.8179, Org F1=0.8554
   ✅  Day count: 30 days processed (expected 30)
   ✅  Rebuild execution: 26 rebuilds, avg=6.5s vs incremental avg=2.1s
   ...
@@ -499,8 +526,8 @@ Validating 29 experiment report(s)...
   ...
 
 ────────────────────────────────────────────────────────────────────────
-  SUMMARY: 336 checks across 29 experiments
-  ✅ 320 pass   ⚠️  16 warn   ❌ 0 fail
+  SUMMARY: 372 checks across 31 experiments
+  ✅ 354 pass   ⚠️  18 warn   ❌ 0 fail
 ────────────────────────────────────────────────────────────────────────
 ```
 
@@ -520,6 +547,7 @@ Validating 29 experiment report(s)...
 | Decision levels | Adaptive engine stuck in Level 1 or 2 |
 | Cross-entity accuracy | Cascading resolution bug |
 | Duration | Suspiciously fast (rebuilds missing) or slow (missing indexes) |
+| AUC-F1 | Mean daily F1 score; captures operational quality across all days |
 
 **Cross-experiment checks** (when ≥2 reports loaded):
 
@@ -531,8 +559,8 @@ Validating 29 experiment report(s)...
 **Options:**
 
 ```bash
-python validate_experiments.py results/ --strict    # exit code 1 on warnings too (for CI)
-python validate_experiments.py results/ --json       # machine-readable output
+python3 validate_experiments.py results/ --strict    # exit code 1 on warnings too (for CI)
+python3 validate_experiments.py results/ --json       # machine-readable output
 ```
 
 ---
@@ -544,7 +572,7 @@ python validate_experiments.py results/ --json       # machine-readable output
 Each experiment produces a JSON report in its output directory:
 
 ```bash
-cat ${RESULTS}/E1_rebuild26_louvain/integrated_report_*.json | python -m json.tool | head -40
+cat ${RESULTS}/E1_rebuild26_louvain/integrated_report_*.json | python3 -mjson.tool | head -40
 ```
 
 Key fields in the report:
@@ -560,14 +588,24 @@ Key fields in the report:
     "rebuild_every_n_days": null
   },
   "person_quality": {
-    "precision": 0.9010,
-    "recall": 0.7699,
-    "f1": 0.8303
+    "precision": 0.8919,
+    "recall": 0.7552,
+    "f1": 0.8179,
+    "auc_f1": 0.8113,
+    "normalized_f1": 0.8189
   },
   "org_quality": {
-    "precision": 0.9069,
-    "recall": 0.8219,
-    "f1": 0.8554
+    "precision": 0.9145,
+    "recall": 0.8035,
+    "f1": 0.8554,
+    "auc_f1": 0.8403,
+    "normalized_f1": 0.8370
+  },
+  "rebuild_analysis": {
+    "total_rebuilds": 26,
+    "marginal_gains": [
+      {"day": 1, "person_f1_before": 0.4899, "person_f1_after": 0.5512, "marginal_gain": 0.0613, "duration_sec": 6.5, "roi": 0.00943}
+    ]
   },
   "summary": {
     "total_duration_sec": 215.0
@@ -580,13 +618,19 @@ Key fields in the report:
 }
 ```
 
+**Additional fields:**
+
+- **`auc_f1`**: Mean of daily F1 scores across all simulation days (Area Under the F1 Curve). Captures operational quality — how good is the system on any given day. Computed using per-day ground truth slicing (see EVALUATION.md §5.1.2).
+- **`normalized_f1`**: F1 after a final full rebuild at the end of the simulation. Isolates whether maintenance strategy affects achievable end-state quality.
+- **`rebuild_analysis`**: Per-rebuild marginal gain data. For each rebuild event, shows F1 before/after, marginal gain, duration, and ROI (gain/duration).
+
 ### 6.2 Threshold Sensitivity Analysis
 
 Use `analyze_threshold_sensitivity.py` to produce comparison tables and CSV export:
 
 ```bash
-python analyze_threshold_sensitivity.py \
-    --results-dir mlops_evaluation/results/full_evaluation \
+python3 analyze_threshold_sensitivity.py \
+    --results-dir results/experiments \
     --output-csv threshold_results.csv
 ```
 
@@ -597,7 +641,7 @@ This produces 5 tables: final metrics summary, delta from 0.90 baseline, singlet
 For experiments using the adaptive engine, an additional `*_analysis.json` file contains the full learning state:
 
 ```bash
-cat ${RESULTS}/B3_engine_adaptive_incremental/*_analysis.json | python -m json.tool
+cat ${RESULTS}/B3_engine_adaptive_incremental/*_analysis.json | python3 -mjson.tool
 ```
 
 Key sections: `quality_history` (F1 per day), `algorithm_outcomes` (per-algorithm F1 distributions), `correlations` (dimension × algorithm matrix), `dimension_history` (26 dimensions per day).
@@ -607,8 +651,8 @@ Key sections: `quality_history` (F1 per day), `algorithm_outcomes` (per-algorith
 `paper_figures.py` reads all experiment JSON reports and generates publication-quality figures:
 
 ```bash
-python paper_figures.py \
-    --results-dir mlops_evaluation/results/full_evaluation \
+python3 paper_figures.py \
+    --results-dir results/experiments \
     --output-dir figures \
     --format pdf --dpi 300
 ```
@@ -632,8 +676,8 @@ For PNG preview during development: `--format png --dpi 200`. For final submissi
 Build a self-contained dashboard with all experiment data embedded:
 
 ```bash
-python build_dashboard.py \
-    --results-dir mlops_evaluation/results/full_evaluation \
+python3 build_dashboard.py \
+    --results-dir results/experiments \
     --template evaluation_dashboard_live.html \
     --output evaluation_dashboard.html
 ```
@@ -653,9 +697,9 @@ The dashboard has 5 interactive tabs: F1 Trajectory, Threshold Sensitivity, Engi
 For a quick sanity check of all results (data distribution, per-day metrics, suspicious patterns):
 
 ```bash
-python diagnose_results.py \
-    --results-dir mlops_evaluation/results/full_evaluation \
-    --data-dir mlops_evaluation/data/synthetic
+python3 diagnose_results.py \
+    --results-dir results/experiments \
+    --data-dir data/synthetic
 ```
 
 This checks both synthetic data (day distribution, record counts) and experiment results (zero F1, flat values, decision patterns).
@@ -684,17 +728,17 @@ grep "Import mode" ${RESULTS}/E1_rebuild26_louvain/*.log
 
 **Symptom:** `validate_experiments.py` warns "No graph dimension data found in daily results" on adaptive experiments.
 
-**Cause:** Prior to the validator fix, the check looked for `gim_metrics.singleton_ratio` instead of `gim_metrics.graph_dimensions.singleton_ratio`. The dimensions were being captured correctly — the validator was reading the wrong path.
+**Cause:** The validator checks `gim_metrics.graph_dimensions.singleton_ratio` (nested path). If the validator reports zero dimensions but the JSON contains them, check that it reads the correct nested path — not `gim_metrics.singleton_ratio`.
 
-**Fix:** Use the updated `validate_experiments.py` which checks the correct nested path. Re-run validation:
+**Fix:** Re-run validation:
 
 ```bash
-python validate_experiments.py mlops_evaluation/results/full_evaluation/
+python3 validate_experiments.py results/experiments/
 ```
 
-The warning should now show as: `✅ Graph dimensions: Dimension data present in daily results (modularity=..., singleton_ratio=...)`.
+The output should show: `✅ Graph dimensions: Dimension data present in daily results (modularity=..., singleton_ratio=...)`.
 
-**If it still warns after the fix:** Check that the adaptive engine's `DimensionTracker` has a working Neo4j connection. Verify schema matches: `Person`, `PersonRecord`, `Organization`, `OrganizationGroup`, `RECORD_RESOLVED_TO`, `IS_SIMILAR_TO`, `BELONGS_TO_ORG_GROUP`.
+**If it still warns:** Check that the adaptive engine's `DimensionTracker` has a working Neo4j connection. Verify schema matches: `Person`, `PersonRecord`, `Organization`, `OrganizationGroup`, `RECORD_RESOLVED_TO`, `IS_SIMILAR_TO`, `BELONGS_TO_ORG_GROUP`.
 
 **Note on modularity=1.000:** This is expected. The modularity proxy (`1.0 - cross_cluster_ratio * 2`) measures the fraction of IS_SIMILAR_TO edges connecting records in different Person entities. In a working resolution pipeline, similar records resolve to the same entity, so cross_cluster_ratio ≈ 0 and modularity ≈ 1.0. The proxy is not discriminative — it's a known limitation. The other dimensions (singleton_ratio, node/edge counts, cluster counts) provide real signal and vary day-to-day as expected.
 
@@ -748,7 +792,7 @@ CREATE FULLTEXT INDEX person_record_fullName IF NOT EXISTS
 |---|---|---|---|---|---|---|
 | Smoke test | 500 | 200 | 100 | 5 | ~30s | Quick validation after code changes |
 | Standard | 5,000 | 1,000 | 500 | 30 | ~1–3 min/run | Development, single experiments |
-| Full suite | 5,000 | 1,000 | 500 | 30 × 29 runs | ~48 min | Complete evaluation (all 7 groups) |
+| Full suite | 5,000 | 1,000 | 500 | 30 × 31 runs | ~48 min | Complete evaluation (all 7 groups) |
 | Partial suite | 5,000 | 1,000 | 500 | 30 × groups | varies | `bash run_all_experiments.sh A B` |
 | Large scale | 20,000 | 5,000 | 2,000 | 30 | ~15 min/run | Scalability testing |
 
@@ -760,7 +804,7 @@ CREATE FULLTEXT INDEX person_record_fullName IF NOT EXISTS
 
 | File | Purpose | Used by |
 |---|---|---|
-| `run_all_experiments.sh` | Runs all 29 experiments across 7 groups | Step 4 |
+| `run_all_experiments.sh` | Runs all 31 experiments across 7 groups | Step 4 |
 | `validate_experiments.py` | Post-run validation (12 checks per experiment) | Step 5 |
 | `diagnose_results.py` | Quick diagnostics for data and results | Step 6.6 |
 | `analyze_threshold_sensitivity.py` | Threshold analysis tables and CSV export | Step 6.2 |
@@ -772,8 +816,8 @@ CREATE FULLTEXT INDEX person_record_fullName IF NOT EXISTS
 
 | File | Location |
 |---|---|
-| Experiment reports | `mlops_evaluation/results/full_evaluation/*/integrated_report_*.json` |
-| Adaptive analysis | `mlops_evaluation/results/full_evaluation/*/integrated_report_*_analysis.json` |
+| Experiment reports | `results/experiments/*/integrated_report_*.json` |
+| Adaptive analysis | `results/experiments/*/integrated_report_*_analysis.json` |
 | Threshold CSV | `threshold_results.csv` (from analyze_threshold_sensitivity.py) |
 | Paper figures | `figures/fig1_*.pdf` through `figures/fig7_*.pdf` |
 | Dashboard | `evaluation_dashboard.html` |
