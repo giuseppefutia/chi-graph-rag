@@ -1,33 +1,36 @@
 #!/bin/bash
-# run_all_experiments.sh
+# run_experiments.sh
 # Runs the full evaluation suite for KG Entity Resolution.
 #
-# Experiment groups (31 core experiments):
-#   A. Ablation Study         (6 runs,  5 days)  — signal contributions (incl. A5 dept-only)
-#   B. Engine Comparison      (3 runs, 30 days)  — incremental-only engine behavior
-#   C. Threshold Sensitivity  (8 runs, 30 days)  — threshold × engine interaction
-#   D. Algorithm Isolation    (4 runs, 30 days)  — algorithm vs engine effects
-#   E. Rebuild Impact         (4 runs, 30 days)  — pure rebuild contribution
-#   F. Rebuild Frequency      (5 runs, 30 days)  — cost-benefit curve
-#   G. Recommended Config     (1 run,  30 days)  — adaptive + free algo + 1 rebuild
+# Experiment groups (44 experiments):
+#   A. Ablation Study           (6 runs,  5 days)  — signal contributions (incl. A5 dept-only)
+#   B. Engine Comparison        (3 runs, 30 days)  — incremental-only engine behavior
+#   C. Threshold Sensitivity    (8 runs, 30 days)  — threshold × engine interaction
+#   D. Algorithm Isolation      (4 runs, 30 days)  — algorithm vs engine effects
+#   E. Rebuild Impact           (4 runs, 30 days)  — pure rebuild contribution
+#   F. Rebuild Frequency        (5 runs, 30 days)  — cost-benefit curve
+#   G. Recommended Config       (1 run,  30 days)  — adaptive + free algo + 1 rebuild
+#   H. Rebuild Latency          (5 runs, 30 days)  — parallel rebuild, varying K
+#   I. Rebuild Timing           (8 runs, 30 days)  — trigger day × K boundary
 #
 # Multi-seed mode (--multi-seed): regenerates synthetic data for seeds 43 and 44,
 # then runs 8 key experiments per seed (A1-A4, E1, E4, F5, G1) for confidence intervals.
 #
 # Usage:
-#   bash run_all_experiments.sh                     # all groups, seed 42
-#   bash run_all_experiments.sh A B E               # specific groups
-#   bash run_all_experiments.sh --multi-seed        # all groups + seeds 43,44
-#   bash run_all_experiments.sh --multi-seed A E G  # specific groups + multi-seed
+#   bash scripts/run_experiments.sh                     # all groups, seed 42
+#   bash scripts/run_experiments.sh A B E               # specific groups
+#   bash scripts/run_experiments.sh H I                 # only parallel rebuild groups
+#   bash scripts/run_experiments.sh --multi-seed        # all groups + seeds 43,44
+#   bash scripts/run_experiments.sh --multi-seed A E G  # specific groups + multi-seed
 #
-#   SEED=42 PASSWORD=mypass DATABASE=mydb bash run_all_experiments.sh
+#   SEED=42 PASSWORD=mypass DATABASE=mydb bash scripts/run_experiments.sh
 #
 # Prerequisites:
 #   - Neo4j running with GDS + APOC plugins
 #   - Synthetic data generated in DATA_DIR (see generate step below)
 #   - Python environment with all dependencies installed
 #
-# Expected runtime: ~45 min (all groups), ~20 min extra for multi-seed
+# Expected runtime: ~75 min (all groups), ~20 min extra for multi-seed
 
 set -e
 
@@ -52,7 +55,7 @@ for arg in "$@"; do
 done
 
 if [ ${#SELECTED_GROUPS[@]} -eq 0 ]; then
-    SELECTED_GROUPS=(A B C D E F G)
+    SELECTED_GROUPS=(A B C D E F G H I)
 fi
 
 run_group() {
@@ -76,6 +79,8 @@ for g in "${SELECTED_GROUPS[@]}"; do
         E) TOTAL_RUNS=$((TOTAL_RUNS + 4)) ;;
         F) TOTAL_RUNS=$((TOTAL_RUNS + 5)) ;;
         G) TOTAL_RUNS=$((TOTAL_RUNS + 1)) ;;
+        H) TOTAL_RUNS=$((TOTAL_RUNS + 5)) ;;
+        I) TOTAL_RUNS=$((TOTAL_RUNS + 8)) ;;
     esac
 done
 
@@ -397,6 +402,119 @@ echo "  Group G complete"
 echo ""
 fi
 
+# ── GROUP H: REBUILD LATENCY (5 runs) ────────────────────────────────
+
+if run_group H; then
+echo "=== GROUP H: REBUILD LATENCY (5 runs, ~10 min) ==="
+echo "  (parallel rebuild with varying K; baselines are F1/F2 at K=0)"
+
+# H1-H3: rebuild every 3d, K=1,2,3
+H_NUM=0
+for K in 1 2 3; do
+    H_NUM=$((H_NUM + 1))
+    run_experiment "H${H_NUM}_rebuild3d_K${K}" \
+        ${COMMON} --output-dir "${OUTPUT_DIR}" \
+        --num-days 30 --person-threshold 0.90 \
+        --decision-engine adaptive --force-algorithm louvain \
+        --rebuild-every 3 \
+        --parallel-rebuild --rebuild-duration ${K} \
+        --experiment-name "H${H_NUM}_rebuild3d_K${K}"
+done
+
+# H4-H5: rebuild every 5d, K=2,3
+for K in 2 3; do
+    H_NUM=$((H_NUM + 1))
+    run_experiment "H${H_NUM}_rebuild5d_K${K}" \
+        ${COMMON} --output-dir "${OUTPUT_DIR}" \
+        --num-days 30 --person-threshold 0.90 \
+        --decision-engine adaptive --force-algorithm louvain \
+        --rebuild-every 5 \
+        --parallel-rebuild --rebuild-duration ${K} \
+        --experiment-name "H${H_NUM}_rebuild5d_K${K}"
+done
+
+echo ""
+echo "  Group H complete"
+echo ""
+fi
+
+# ── GROUP I: REBUILD TIMING (8 runs) ─────────────────────────────────
+
+if run_group I; then
+echo "=== GROUP I: REBUILD TIMING (8 runs, ~16 min) ==="
+echo "  (single rebuild trigger × K; tests the trigger + K ≤ 29 boundary)"
+
+# I1-I4: triggers that complete OUTSIDE the 30-day window (0 swaps)
+run_experiment "I1_day29_K1" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --force-algorithm louvain \
+    --rebuild-every 29 \
+    --parallel-rebuild --rebuild-duration 1 \
+    --experiment-name "I1_day29_K1"
+
+run_experiment "I2_day29_K3" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --force-algorithm louvain \
+    --rebuild-every 29 \
+    --parallel-rebuild --rebuild-duration 3 \
+    --experiment-name "I2_day29_K3"
+
+run_experiment "I3_day27_K3" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --force-algorithm louvain \
+    --rebuild-every 27 \
+    --parallel-rebuild --rebuild-duration 3 \
+    --experiment-name "I3_day27_K3"
+
+run_experiment "I4_day25_K5" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --force-algorithm louvain \
+    --rebuild-every 25 \
+    --parallel-rebuild --rebuild-duration 5 \
+    --experiment-name "I4_day25_K5"
+
+# I5-I8: triggers that complete INSIDE the 30-day window (1 swap each)
+run_experiment "I5_day28_K1" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --force-algorithm louvain \
+    --rebuild-every 28 \
+    --parallel-rebuild --rebuild-duration 1 \
+    --experiment-name "I5_day28_K1"
+
+run_experiment "I6_day27_K2" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --force-algorithm louvain \
+    --rebuild-every 27 \
+    --parallel-rebuild --rebuild-duration 2 \
+    --experiment-name "I6_day27_K2"
+
+run_experiment "I7_day26_K3" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --force-algorithm louvain \
+    --rebuild-every 26 \
+    --parallel-rebuild --rebuild-duration 3 \
+    --experiment-name "I7_day26_K3"
+
+run_experiment "I8_day24_K5" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --force-algorithm louvain \
+    --rebuild-every 24 \
+    --parallel-rebuild --rebuild-duration 5 \
+    --experiment-name "I8_day24_K5"
+
+echo ""
+echo "  Group I complete"
+echo ""
+fi
+
 # ── MULTI-SEED (optional) ───────────────────────────────────────────
 
 if [ "$MULTI_SEED" -eq 1 ]; then
@@ -521,3 +639,14 @@ echo "  Seed 43:    ${OUTPUT_DIR}_seed43/"
 echo "  Seed 44:    ${OUTPUT_DIR}_seed44/"
 fi
 echo "============================================================"
+
+# ── VALIDATION ───────────────────────────────────────────────────────
+
+echo ""
+echo "Running validation..."
+echo ""
+python3 validate_experiments.py "${OUTPUT_DIR}/"
+if [ "$MULTI_SEED" -eq 1 ]; then
+    python3 validate_experiments.py "${OUTPUT_DIR}_seed43/"
+    python3 validate_experiments.py "${OUTPUT_DIR}_seed44/"
+fi

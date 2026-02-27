@@ -116,26 +116,30 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
         # =====================================================================
         
         @staticmethod
-        def get_csv_size(filepath, encoding="utf-8", batch_day=None):
-            """Count records, optionally filtered by batch day."""
+        def get_csv_size(filepath, encoding="utf-8", batch_day=None, batch_day_max=None):
+            """Count records, optionally filtered by batch day or day range."""
             import pandas as pd
             df = pd.read_csv(filepath, low_memory=False)
             if batch_day is not None and 'BATCH_DAY' in df.columns:
                 df = df[df['BATCH_DAY'] == batch_day]
+            elif batch_day_max is not None and 'BATCH_DAY' in df.columns:
+                df = df[df['BATCH_DAY'] <= batch_day_max]
             return len(df)
-        
+
         @staticmethod
-        def get_rows(filepath, source="CONTRACTS", batch_day=None):
+        def get_rows(filepath, source="CONTRACTS", batch_day=None, batch_day_max=None):
             """Yield rows from CSV with source tagging and optional day filter."""
             import pandas as pd
             import numpy as np
-            
+
             df = pd.read_csv(filepath, low_memory=False)
             df['DATA_SOURCE'] = source
-            
-            # Filter by batch_day if specified
+
+            # Filter by batch_day (exact) or batch_day_max (range); exact takes precedence
             if batch_day is not None and 'BATCH_DAY' in df.columns:
                 df = df[df['BATCH_DAY'] == batch_day]
+            elif batch_day_max is not None and 'BATCH_DAY' in df.columns:
+                df = df[df['BATCH_DAY'] <= batch_day_max]
             
             if 'RECORD_ID' not in df.columns:
                 prefix = 5000000 if source == "CONTRACTS" else 6000000
@@ -166,9 +170,9 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
         # INITIAL LOAD (Day 0)
         # =====================================================================
         
-        def import_initial_load(self, filepath: str, source: str = "CONTRACTS", batch_day=None):
+        def import_initial_load(self, filepath: str, source: str = "CONTRACTS", batch_day=None, batch_day_max=None):
             """Full import with clustering for initial load."""
-            day_info = f" (Day {batch_day})" if batch_day is not None else ""
+            day_info = f" (Day {batch_day})" if batch_day is not None else (f" (Days 0-{batch_day_max})" if batch_day_max is not None else "")
             logging.info("=" * 70)
             logging.info(f"INITIAL LOAD - Organizations ({source}){day_info}")
             logging.info(f"Similarity mode: {'address_match' if self.require_address_match else 'name_only'} (threshold={self.similarity_threshold})")
@@ -186,12 +190,12 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
             # Step 2: Import records
             self._track_step_start("org_import_records")
             try:
-                self._import_records(filepath, source, batch_day=batch_day)
+                self._import_records(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max)
                 self._track_step_end(success=True)
             except Exception as e:
                 self._track_step_end(success=False, error=str(e))
                 raise
-            
+
             # Step 3: Create similarity
             self._track_step_start("org_create_similarity")
             try:
@@ -240,7 +244,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 except:
                     pass
         
-        def _import_records(self, filepath: str, source: str, batch_day=None):
+        def _import_records(self, filepath: str, source: str, batch_day=None, batch_day_max=None):
             """Import organization records from CSV."""
             import pandas as pd
             df_sample = pd.read_csv(filepath, nrows=1)
@@ -286,9 +290,9 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                     n.trueEntityId = item.TRUE_ENTITY_ID
                 """
             
-            size = self.get_csv_size(filepath, batch_day=batch_day)
+            size = self.get_csv_size(filepath, batch_day=batch_day, batch_day_max=batch_day_max)
             logging.info(f"Loaded {size:,} records from {source}: {filepath}")
-            self.batch_store(query, self.get_rows(filepath, source, batch_day=batch_day), size=size)
+            self.batch_store(query, self.get_rows(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max), size=size)
             self.entity_metrics["new_records_imported"] = size
             logging.info(f"Created {size:,} contract records from {source.lower()}")
             
@@ -472,7 +476,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
         # INCREMENTAL UPDATE (Day N > 0)
         # =====================================================================
         
-        def import_incremental(self, filepath: str, source: str = "CONTRACTS", batch_day=None):
+        def import_incremental(self, filepath: str, source: str = "CONTRACTS", batch_day=None, batch_day_max=None):
             """Import incremental update with affected-record re-clustering."""
             day_info = f" (Day {batch_day})" if batch_day is not None else ""
             logging.info("=" * 70)
@@ -483,18 +487,18 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
             # Step 1: Import new records
             self._track_step_start("org_import_new_records")
             try:
-                new_count = self._import_new_records(filepath, source, batch_day=batch_day)
+                new_count = self._import_new_records(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max)
                 self.entity_metrics["new_records_imported"] = new_count
                 self._track_step_end(success=True)
             except Exception as e:
                 self._track_step_end(success=False, error=str(e))
                 raise
-            
+
             if new_count == 0:
                 logging.info("No new records to process")
                 self._finalize_profiling()
                 return
-            
+
             # Step 2: Find affected records
             self._track_step_start("org_find_affected")
             try:
@@ -566,7 +570,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
         # FULL REBUILD (Decision engine triggered)
         # =====================================================================
         
-        def import_rebuild(self, filepath: str, source: str = "CONTRACTS", batch_day=None):
+        def import_rebuild(self, filepath: str, source: str = "CONTRACTS", batch_day=None, batch_day_max=None):
             """
             Full rebuild: import new day's records, then re-cluster entire org graph.
             
@@ -582,7 +586,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
             # Step 1: Import new records for this day
             self._track_step_start("org_import_records")
             try:
-                new_count = self._import_new_records(filepath, source, batch_day=batch_day)
+                new_count = self._import_new_records(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max)
                 self.entity_metrics["new_records_imported"] = new_count
                 self._track_step_end(success=True)
             except Exception as e:
@@ -667,7 +671,7 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                 
                 logging.info("  Rebuild cleanup complete — org graph structure cleared")
         
-        def _import_new_records(self, filepath: str, source: str, batch_day=None) -> int:
+        def _import_new_records(self, filepath: str, source: str, batch_day=None, batch_day_max=None) -> int:
             """Import new records with NewOrganization label."""
             import pandas as pd
             df_sample = pd.read_csv(filepath, nrows=1)
@@ -712,9 +716,9 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
                     n.trueEntityId = item.TRUE_ENTITY_ID
                 """
             
-            size = self.get_csv_size(filepath, batch_day=batch_day)
+            size = self.get_csv_size(filepath, batch_day=batch_day, batch_day_max=batch_day_max)
             logging.info(f"Loaded {size:,} records from {source}_incremental: {filepath}")
-            self.batch_store(query, self.get_rows(filepath, source, batch_day=batch_day), size=size)
+            self.batch_store(query, self.get_rows(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max), size=size)
             logging.info(f"  Imported {size:,} new records")
             
             # Create Address nodes for new records if address matching is enabled
@@ -1109,14 +1113,14 @@ def chi_batch_orgs_importer_factory_profiled(base_importer_cls, backend: str):
             
             logging.info("  Re-clustering complete")
         
-        def import_data(self, filepath: str, mode: str = "initial", source: str = "CONTRACTS", batch_day=None):
+        def import_data(self, filepath: str, mode: str = "initial", source: str = "CONTRACTS", batch_day=None, batch_day_max=None):
             """Main entry point matching other importers."""
             if mode == "initial":
-                self.import_initial_load(filepath, source, batch_day=batch_day)
+                self.import_initial_load(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max)
             elif mode == "rebuild":
-                self.import_rebuild(filepath, source, batch_day=batch_day)
+                self.import_rebuild(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max)
             else:
-                self.import_incremental(filepath, source, batch_day=batch_day)
+                self.import_incremental(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max)
             
             return self.entity_metrics
         

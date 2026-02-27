@@ -9,9 +9,12 @@
 Step 1  Prerequisites            verify Neo4j, plugins, indexes
 Step 2  Graph Diagnostics        python3 -m mlops_evaluation.graph_diagnostics (optional)
 Step 3  Generate Synthetic Data  python3 -m mlops_evaluation.integrated_synthetic_generator
-Step 4  Run Experiments          bash run_all_experiments.sh (31 runs, ~48 min)
+Step 4  Run Experiments          bash scripts/run_experiments.sh (44 runs, ~75 min)
+        4.3–4.9   Groups A–G    bash scripts/run_experiments.sh A B C D E F G (~48 min)
+        4.10–4.11 Groups H–I    bash scripts/run_experiments.sh H I (~26 min)
 Step 5  Validate Results         python3 validate_experiments.py (auto-runs at end of step 4)
 Step 6  Analyze Results
+        6.1  Notebook             analysis/08_evaluation_results.ipynb (AUC-F1, multi-seed, blue-green)
         6.2  Tables + CSV        python3 analyze_threshold_sensitivity.py
         6.4  Paper figures        python3 paper_figures.py
         6.5  Dashboard            python3 build_dashboard.py → open evaluation_dashboard.html
@@ -163,6 +166,8 @@ The experiment runner accepts these flags (beyond the standard data/output/Neo4j
 | `--no-contract-signal` | flag | Disable contract co-occurrence signal |
 | `--num-days` | integer | Number of simulated days |
 | `--clear` | flag | Clear database before running |
+| `--parallel-rebuild` | flag | Enable parallel rebuild simulation (blue-green dual-database) |
+| `--rebuild-duration` | integer | Simulated days per rebuild (K); requires `--parallel-rebuild` |
 
 The rebuild control flags interact as follows:
 
@@ -170,6 +175,7 @@ The rebuild control flags interact as follows:
 - **`--no-rebuilds`:** Engine rebuild requests are logged but not executed. All days run as incremental.
 - **`--rebuild-every N`:** Rebuilds on days divisible by N, regardless of engine decision. Applied after engine check (overrides `--no-rebuilds` suppression on scheduled days).
 - **`--no-rebuilds` + `--rebuild-every N`:** Engine requests suppressed; only scheduled rebuilds execute. This is how Group F operates.
+- **`--parallel-rebuild` + `--rebuild-duration K`:** Rebuilds are non-blocking. On trigger day *t*, a K-day timer starts. On day *t+K*, the shadow database is rebuilt from a snapshot and swapped to become the live database. During the K-day window, the live database continues incremental processing. Without `--parallel-rebuild`, rebuilds execute inline (K=0). One rebuild at a time; overlapping triggers are skipped.
 
 ### 4.2 Common Arguments
 
@@ -244,16 +250,16 @@ python3 -m mlops_evaluation.experiment_runner_integrated \
     --experiment-name "A5b_dept_only_no_cascading"
 ```
 
-Where `DEPT_ONLY_ARGS` uses the same arguments as `COMMON_ARGS` but omits `--contract-data`, `--contract-records-data`, and `--department-data` is included. See `run_all_experiments.sh` for the exact definition.
+Where `DEPT_ONLY_ARGS` uses the same arguments as `COMMON_ARGS` but omits `--contract-data`, `--contract-records-data`, and `--department-data` is included. See `scripts/run_experiments.sh` for the exact definition.
 
 **Expected results (approximate):**
 
 | Run | Person F1 | Org F1 |
 |---|---|---|
-| A1 Baseline (no signals) | ~0.772 | ~0.810 |
-| A2 Cascading only | ~0.802 | ~0.810 |
-| A3 All signals | ~0.802 | ~0.828 |
-| A4 Contract only | ~0.770 | ~0.828 |
+| A1 Baseline (no signals) | ~0.762 | ~0.810 |
+| A2 Cascading only | ~0.792 | ~0.810 |
+| A3 All signals | ~0.792 | ~0.828 |
+| A4 Contract only | ~0.761 | ~0.828 |
 | A5a Dept + cascading | ~0.792 | ~0.810 |
 | A5b Dept only | ~0.761 | ~0.810 |
 
@@ -291,11 +297,11 @@ python3 -m mlops_evaluation.experiment_runner_integrated \
 
 | Engine | Person F1 | AUC-F1 | Rebuilds executed |
 |---|---|---|---|
-| Rule-based | 0.7579 | 0.7796 | 0 (suppressed) |
-| GIM | 0.7791 | 0.7942 | 0 |
-| Adaptive | 0.7824 | 0.7942 | 0 |
+| Rule-based | 0.7581 | 0.7767 | 0 (suppressed) |
+| GIM | 0.7559 | 0.7759 | 0 |
+| Adaptive | 0.7555 | 0.7742 | 0 |
 
-All three engines perform comparably in incremental-only mode. The GIM and adaptive engines slightly outperform rule-based because the rule engine's Louvain→WCC switch on day 1 creates a different graph structure that is less optimal for incremental-only processing.
+All three engines perform comparably in incremental-only mode (F1 within 0.26 pp). Engine choice is effectively immaterial without rebuilds.
 
 ### 4.5 Group C — Threshold Sensitivity (8 experiments, ~15 min)
 
@@ -322,10 +328,10 @@ done
 
 | Threshold | Adaptive F1 | Rule F1 | Adaptive AUC-F1 | Rule AUC-F1 |
 |---|---|---|---|---|
-| 0.80 | 0.7257 | 0.7220 | 0.7418 | 0.7370 |
-| 0.85 | 0.7708 | 0.7689 | 0.7831 | 0.7826 |
-| 0.90 | 0.7830 | 0.7847 | 0.7949 | 0.7954 |
-| 0.95 | 0.7762 | 0.7581 | 0.7919 | 0.7778 |
+| 0.80 | 0.7202 | 0.7175 | 0.7446 | 0.7456 |
+| 0.85 | 0.7449 | 0.7426 | 0.7650 | 0.7638 |
+| 0.90 | 0.7558 | 0.7582 | 0.7757 | 0.7758 |
+| 0.95 | 0.7566 | 0.7569 | 0.7756 | 0.7772 |
 
 **Verify:** Org F1 should be identical across all 8 runs (0.8554 — confirms pipeline independence).
 
@@ -353,12 +359,12 @@ done
 
 | Engine | Algorithm | Person F1 | Duration |
 |---|---|---|---|
-| Rule | Forced Louvain | ~0.765 | ~82s |
-| Rule | Forced WCC | ~0.761 | ~40s |
-| Adaptive | Forced Louvain | ~0.761 | ~81s |
-| Adaptive | Forced WCC | ~0.762 | ~43s |
+| Rule | Forced Louvain | ~0.753 | ~60s |
+| Rule | Forced WCC | ~0.756 | ~28s |
+| Adaptive | Forced Louvain | ~0.757 | ~61s |
+| Adaptive | Forced WCC | ~0.765 | ~32s |
 
-All four should produce F1 within ±0.5 pp — confirming that in incremental-only mode, neither algorithm nor engine significantly affects quality.
+All four should produce F1 within ±1.2 pp — confirming that in incremental-only mode, neither algorithm nor engine significantly affects quality.
 
 ### 4.7 Group E — Rebuild Impact (4 experiments, ~10 min)
 
@@ -401,12 +407,12 @@ python3 -m mlops_evaluation.experiment_runner_integrated \
 
 | Experiment | Rebuilds | Person F1 | AUC-F1 |
 |---|---|---|---|
-| Rule + Louvain (E1) | 26 | 0.8179 | 0.8113 |
-| Rule + WCC (E2) | 26 | 0.8201 | 0.8139 |
-| Rule + natural (E3) | 26 | 0.8176 | 0.8110 |
-| Baseline (E4, no rebuilds) | 0 | 0.7625 | 0.7807 |
+| Rule + Louvain (E1) | 26 | 0.8178 | 0.8107 |
+| Rule + WCC (E2) | 26 | 0.8240 | 0.8144 |
+| Rule + natural (E3) | 26 | 0.8247 | 0.8144 |
+| Baseline (E4, no rebuilds) | 0 | 0.7682 | 0.7828 |
 
-Rebuild gain (E1 vs E4): **+5.54 pp** final F1, **+3.06 pp** AUC-F1.
+Rebuild gain (E1 vs E4): **+4.96 pp** final F1, **+2.79 pp** AUC-F1.
 
 **Key indicator:** Rebuild experiments should have per-day durations that grow with graph size (day 4: ~5s, day 29: ~8s). The baseline should have stable ~2–3s per day. If all experiments take similar time, rebuilds are not executing — check logs for `Import mode: REBUILD`.
 
@@ -432,13 +438,13 @@ done
 
 | Schedule | Rebuilds | Person F1 | AUC-F1 |
 |---|---|---|---|
-| Every 3 days | 9 | 0.8208 | 0.8154 |
-| Every 5 days | 5 | 0.8116 | 0.8086 |
-| Every 10 days | 2 | 0.8020 | 0.8047 |
-| Every 15 days | 1 | 0.7896 | 0.7936 |
-| Day 29 only | 1 | 0.8156 | 0.7810 |
+| Every 3 days | 9 | 0.8218 | 0.8142 |
+| Every 5 days | 5 | 0.8169 | 0.8099 |
+| Every 10 days | 2 | 0.8031 | 0.8033 |
+| Every 15 days | 1 | 0.7924 | 0.7960 |
+| Day 29 only | 1 | 0.8246 | 0.7855 |
 
-The key finding: one rebuild on day 29 (F1=0.8156) captures the full rebuild benefit compared to 26 daily rebuilds (F1=0.8179). The rebuild gain is +5.31 pp over incremental-only baseline (F1=0.7625). AUC-F1 favors more frequent rebuilds (every 3 days: AUC=0.8154 vs day-29 only: AUC=0.7810), a 3.44 pp operational quality gap. See EVALUATION.md §7.6 for the full cost-benefit analysis.
+The key finding: one rebuild on day 29 (F1=0.8246) captures the full rebuild benefit compared to 26 daily rebuilds (F1=0.8178). The rebuild gain is +5.64 pp over incremental-only baseline (F1=0.7682). AUC-F1 favors more frequent rebuilds (every 3 days: AUC=0.8142 vs day-29 only: AUC=0.7855), a 2.87 pp operational quality gap. See EVALUATION.md §7.6 for the full cost-benefit analysis.
 
 ### 4.9 Group G — Recommended Configuration (1 experiment, ~3 min)
 
@@ -457,41 +463,179 @@ python3 -m mlops_evaluation.experiment_runner_integrated \
 
 | Metric | Expected |
 |---|---|
-| Person F1 | 0.8193 (close to F5's 0.8156) |
-| Person AUC-F1 | 0.7785 |
+| Person F1 | 0.8209 (close to F5's 0.8246) |
+| Person AUC-F1 | 0.7759 |
 | Org F1 | 0.8554 |
 | Algorithm on day 29 | WCC (learned by Context-Aware level) |
 | Rebuilds | 1 (day 29) |
 
 The F1 may differ slightly from F5 (which forces Louvain) because the adaptive engine's algorithm exploration creates a marginally different graph structure. The key validation is that the engine selects its learned optimal algorithm for the day 29 rebuild without being told to.
 
-### 4.10 Master Script (runs everything)
+### 4.10 Group H — Parallel Rebuild Latency (5 experiments, ~10 min)
+
+These measure how rebuild duration (K days) erodes the rebuild benefit. They use the same rebuild frequencies as Group F (every 3d and 5d) but with `--parallel-rebuild --rebuild-duration K`. The K=0 baselines are the Group F experiments.
+
+```bash
+for K in 1 2 3; do
+    python3 -m mlops_evaluation.experiment_runner_integrated \
+        ${COMMON_ARGS} --output-dir ${RESULTS} \
+        --num-days 30 --person-threshold 0.90 \
+        --decision-engine adaptive --clustering adaptive \
+        --force-algorithm louvain --rebuild-every 3 \
+        --parallel-rebuild --rebuild-duration ${K} \
+        --experiment-name "H${K}_rebuild3d_K${K}"
+done
+
+for K in 2 3; do
+    N=$((K + 3))
+    python3 -m mlops_evaluation.experiment_runner_integrated \
+        ${COMMON_ARGS} --output-dir ${RESULTS} \
+        --num-days 30 --person-threshold 0.90 \
+        --decision-engine adaptive --clustering adaptive \
+        --force-algorithm louvain --rebuild-every 5 \
+        --parallel-rebuild --rebuild-duration ${K} \
+        --experiment-name "H${N}_rebuild5d_K${K}"
+done
+```
+
+**Expected results:**
+
+| Experiment | Freq | K | P-AUC-F1 | P-Final-F1 | Swaps | AUC-F1 vs K=0 |
+|---|---|---|---|---|---|---|
+| F1 (K=0) | 3d | 0 | 0.8142 | 0.8218 | 9 | — |
+| H1 | 3d | 1 | 0.8098 | 0.8151 | 8 | −0.0044 |
+| H2 | 3d | 2 | 0.8075 | 0.8151 | 9 | −0.0067 |
+| H3 | 3d | 3 | 0.8050 | 0.8068 | 8 | −0.0091 |
+| F2 (K=0) | 5d | 0 | 0.8099 | 0.8169 | 5 | — |
+| H4 | 5d | 2 | 0.8044 | 0.8107 | 5 | −0.0055 |
+| H5 | 5d | 3 | 0.8021 | 0.8130 | 5 | −0.0078 |
+
+**Verify:** AUC-F1 should decrease monotonically with K for each frequency. Org F1 should be identical across all experiments (0.8554).
+
+### 4.11 Group I — Rebuild Timing with Latency (8 experiments, ~16 min)
+
+These use a single rebuild trigger with varying trigger day and K. The 30-day simulation processes days 0–29; a rebuild must satisfy trigger+K ≤ 29 to complete within the window.
+
+```bash
+# "Too late" experiments (trigger + K > 29, 0 swaps expected):
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS} \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering adaptive \
+    --force-algorithm louvain --rebuild-every 29 \
+    --parallel-rebuild --rebuild-duration 1 \
+    --experiment-name "I1_day29_K1"
+
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS} \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering adaptive \
+    --force-algorithm louvain --rebuild-every 29 \
+    --parallel-rebuild --rebuild-duration 3 \
+    --experiment-name "I2_day29_K3"
+
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS} \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering adaptive \
+    --force-algorithm louvain --rebuild-every 27 \
+    --parallel-rebuild --rebuild-duration 3 \
+    --experiment-name "I3_day27_K3"
+
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS} \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering adaptive \
+    --force-algorithm louvain --rebuild-every 25 \
+    --parallel-rebuild --rebuild-duration 5 \
+    --experiment-name "I4_day25_K5"
+
+# "Just in time" experiments (trigger + K = 29, 1 swap expected):
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS} \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering adaptive \
+    --force-algorithm louvain --rebuild-every 28 \
+    --parallel-rebuild --rebuild-duration 1 \
+    --experiment-name "I5_day28_K1"
+
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS} \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering adaptive \
+    --force-algorithm louvain --rebuild-every 27 \
+    --parallel-rebuild --rebuild-duration 2 \
+    --experiment-name "I6_day27_K2"
+
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS} \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering adaptive \
+    --force-algorithm louvain --rebuild-every 26 \
+    --parallel-rebuild --rebuild-duration 3 \
+    --experiment-name "I7_day26_K3"
+
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS} \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering adaptive \
+    --force-algorithm louvain --rebuild-every 24 \
+    --parallel-rebuild --rebuild-duration 5 \
+    --experiment-name "I8_day24_K5"
+```
+
+**Expected results:**
+
+| Experiment | Trigger | K | Swaps | P-Final-F1 | Status |
+|---|---|---|---|---|---|
+| I1 | day 29 | 1 | 0 | ~0.76 | Too late |
+| I5 | day 28 | 1 | 1 | ~0.82 | Just in time |
+| I2 | day 29 | 3 | 0 | ~0.76 | Too late |
+| I7 | day 26 | 3 | 1 | ~0.81 | Just in time |
+| I4 | day 25 | 5 | 0 | ~0.76 | Too late |
+| I8 | day 24 | 5 | 1 | ~0.81 | Just in time |
+
+**Verify:** "Too late" experiments must have 0 swaps and P-Final-F1 ≈ incremental-only baseline (~0.76). "Just in time" experiments must have exactly 1 swap and P-Final-F1 ≈ rebuilt quality (~0.81). The difference between paired experiments (e.g., I1 vs I5) should be ≈ +5 pp.
+
+### 4.12 Master Script (runs everything)
 
 > **Important:** If you change generator parameters or re-generate the synthetic data, all prior results become invalid and the full suite must be re-run. The ground truth files change with the data, so mixing old results with new data produces meaningless comparisons.
 
-`run_all_experiments.sh` runs all 31 experiments sequentially:
+A single script (`scripts/run_experiments.sh`) runs all 44 experiments across 9 groups:
 
 ```bash
-bash run_all_experiments.sh                     # all 7 groups (~48 min)
-bash run_all_experiments.sh D E F G             # only specific groups
-bash run_all_experiments.sh A                   # quick ablation check (~3 min)
-bash run_all_experiments.sh G                   # just the recommended config (~3 min)
-bash run_all_experiments.sh --multi-seed        # all groups + seeds 43,44 for CIs
-bash run_all_experiments.sh --multi-seed A E G  # specific groups + multi-seed
-PASSWORD=mypass bash run_all_experiments.sh     # custom Neo4j password
+bash scripts/run_experiments.sh                     # all 9 groups, 44 experiments (~75 min)
+bash scripts/run_experiments.sh A B E               # specific groups only
+bash scripts/run_experiments.sh H I                 # only parallel rebuild groups (~26 min)
+bash scripts/run_experiments.sh G                   # just the recommended config (~3 min)
+bash scripts/run_experiments.sh --multi-seed        # all groups + seeds 43,44 for CIs
+bash scripts/run_experiments.sh --multi-seed A E G  # specific groups + multi-seed
+PASSWORD=mypass bash scripts/run_experiments.sh     # custom Neo4j password
 ```
 
 The script:
 
 - Checks that all 8 synthetic data files exist before starting
-- Runs experiments with progress counter (`[N/31]`)
+- Runs experiments with progress counter (`[N/44]`)
 - Applies `--no-rebuilds` to Groups B, C, D (incremental-only baselines)
 - Lets engine rebuilds execute in Group E (rebuild impact measurement)
 - Uses `--rebuild-every N` in Group F (frequency experiments)
 - Runs Group G with free algorithm selection + one rebuild (recommended config)
+- Uses `--parallel-rebuild --rebuild-duration K` for Groups H and I (latency simulation)
 - With `--multi-seed`: regenerates data for seeds 43 and 44, runs 8 key experiments per seed (A1-A4, E1, E4, F5, G1), then restores seed 42 data
 
-**Total expected runtime:** ~45 minutes (all groups), ~20 minutes additional for multi-seed. Group A is fastest (~3 min), Group E is slowest (~10 min due to 26 real rebuilds per experiment).
+**Configuration via environment variables:**
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SEED` | 42 | Random seed for synthetic data and experiments |
+| `PASSWORD` | password | Neo4j password |
+| `DATABASE` | synthetic | Target Neo4j database |
+| `DATA_DIR` | data/synthetic | Synthetic data directory |
+| `OUTPUT_DIR` | results/experiments | Results output directory |
+| `DIAGNOSTICS` | diagnostics/graph_diagnostics.json | Graph diagnostics file |
+
+**Total expected runtime:** ~75 minutes (all groups), ~20 minutes additional for multi-seed. Group A is fastest (~3 min), Group I is longest (~16 min).
 
 ---
 
@@ -514,7 +658,7 @@ Validating 31 experiment report(s)...
   12 pass, 0 warn, 0 fail — ✅ ALL PASS
 ========================================================================
   ✅  Report structure: 30 days, all fields present
-  ✅  Quality non-zero: Person F1=0.8179, Org F1=0.8554
+  ✅  Quality non-zero: Person F1=0.8178, Org F1=0.8554
   ✅  Day count: 30 days processed (expected 30)
   ✅  Rebuild execution: 26 rebuilds, avg=6.5s vs incremental avg=2.1s
   ...
@@ -588,10 +732,10 @@ Key fields in the report:
     "rebuild_every_n_days": null
   },
   "person_quality": {
-    "precision": 0.8919,
-    "recall": 0.7552,
-    "f1": 0.8179,
-    "auc_f1": 0.8113,
+    "precision": 0.8849,
+    "recall": 0.7601,
+    "f1": 0.8178,
+    "auc_f1": 0.8107,
     "normalized_f1": 0.8189
   },
   "org_quality": {
@@ -608,7 +752,7 @@ Key fields in the report:
     ]
   },
   "summary": {
-    "total_duration_sec": 215.0
+    "total_duration_sec": 203.0
   },
   "daily_results": [
     {"day": 0, "person_f1": 0.4899, "update_decision": "incremental", ...},
@@ -623,6 +767,25 @@ Key fields in the report:
 - **`auc_f1`**: Mean of daily F1 scores across all simulation days (Area Under the F1 Curve). Captures operational quality — how good is the system on any given day. Computed using per-day ground truth slicing (see EVALUATION.md §5.1.2).
 - **`normalized_f1`**: F1 after a final full rebuild at the end of the simulation. Isolates whether maintenance strategy affects achievable end-state quality.
 - **`rebuild_analysis`**: Per-rebuild marginal gain data. For each rebuild event, shows F1 before/after, marginal gain, duration, and ROI (gain/duration).
+
+### 6.1b Evaluation Notebook (Recommended)
+
+`analysis/08_evaluation_results.ipynb` is the primary visualization tool covering all 9 experiment groups (A–I) with interactive figures. It covers features not available in the standalone scripts:
+
+- **AUC-F1**: Bar charts comparing operational quality (mean daily F1) vs final F1
+- **Multi-seed confidence intervals**: Error bars across 3 seeds (42, 43, 44) for 8 key experiments
+- **Blue-green parallel rebuild**: Latency cost (Group H), timing boundary (Group I), timeline visualization
+
+To run:
+```bash
+# Option 1: Open in VS Code / Jupyter
+jupyter notebook analysis/08_evaluation_results.ipynb
+
+# Option 2: Execute headless and render outputs
+python3 -m jupyter nbconvert --execute --to notebook analysis/08_evaluation_results.ipynb
+```
+
+The notebook auto-detects result directories using `find_best_results_dir()` (picks the directory with the most experiment reports) and `find_seed_dirs()` (finds matching multi-seed directories). Works with both the unified script layout (`results/experiments/`, `results/experiments_seed43/`) and legacy dated layouts.
 
 ### 6.2 Threshold Sensitivity Analysis
 
@@ -722,7 +885,7 @@ grep "Import mode" ${RESULTS}/E1_rebuild26_louvain/*.log
 # If showing "INCREMENTAL" everywhere, rebuilds are suppressed
 ```
 
-**Fix:** Verify `run_all_experiments.sh` does NOT include `--no-rebuilds` for Group E's `E1_rebuild26_*`, `E2_rebuild26_*`, `E3_rebuild26_*` experiments. Group E should let the engine's rebuild requests execute.
+**Fix:** Verify `scripts/run_experiments.sh` does NOT include `--no-rebuilds` for Group E's `E1_rebuild26_*`, `E2_rebuild26_*`, `E3_rebuild26_*` experiments. Group E should let the engine's rebuild requests execute.
 
 ### 7.2 All Graph Dimensions Zero
 
@@ -792,8 +955,8 @@ CREATE FULLTEXT INDEX person_record_fullName IF NOT EXISTS
 |---|---|---|---|---|---|---|
 | Smoke test | 500 | 200 | 100 | 5 | ~30s | Quick validation after code changes |
 | Standard | 5,000 | 1,000 | 500 | 30 | ~1–3 min/run | Development, single experiments |
-| Full suite | 5,000 | 1,000 | 500 | 30 × 31 runs | ~48 min | Complete evaluation (all 7 groups) |
-| Partial suite | 5,000 | 1,000 | 500 | 30 × groups | varies | `bash run_all_experiments.sh A B` |
+| Full suite | 5,000 | 1,000 | 500 | 30 × 44 runs | ~75 min | Complete evaluation (all 9 groups) |
+| Partial suite | 5,000 | 1,000 | 500 | 30 × groups | varies | `bash scripts/run_experiments.sh A B` |
 | Large scale | 20,000 | 5,000 | 2,000 | 30 | ~15 min/run | Scalability testing |
 
 ---
@@ -804,9 +967,10 @@ CREATE FULLTEXT INDEX person_record_fullName IF NOT EXISTS
 
 | File | Purpose | Used by |
 |---|---|---|
-| `run_all_experiments.sh` | Runs all 31 experiments across 7 groups | Step 4 |
+| `run_experiments.sh` | Runs all 44 experiments across 9 groups (A–I) | Step 4 |
 | `validate_experiments.py` | Post-run validation (12 checks per experiment) | Step 5 |
 | `diagnose_results.py` | Quick diagnostics for data and results | Step 6.6 |
+| `analysis/08_evaluation_results.ipynb` | Evaluation notebook: AUC-F1, multi-seed, blue-green | Step 6.1b |
 | `analyze_threshold_sensitivity.py` | Threshold analysis tables and CSV export | Step 6.2 |
 | `paper_figures.py` | Publication-quality matplotlib figures | Step 6.4 |
 | `build_dashboard.py` | Builds self-contained HTML dashboard | Step 6.5 |

@@ -454,27 +454,31 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             person_file: str,
             org_file: Optional[str] = None,
             batch_day: Optional[int] = None,
+            batch_day_max: Optional[int] = None,
             mode_override: Optional[str] = None
         ) -> Dict[str, int]:
             """
             Import integrated synthetic data using batch importers.
-            
+
             Args:
                 person_file: Path to person records CSV
                 org_file: Path to org records CSV (optional)
                 batch_day: Day to import (None for all, 0 for initial, N for incremental)
+                batch_day_max: Max day to import (imports days 0..batch_day_max for snapshot)
                 mode_override: If set, overrides automatic mode detection.
                     Valid values: "initial", "incremental", "rebuild"
-            
+
             Returns:
                 Aggregated import statistics
             """
             # Determine mode based on batch_day, with optional override
             if mode_override:
                 mode = mode_override
+            elif batch_day_max is not None:
+                mode = "initial"
             else:
                 mode = "initial" if batch_day == 0 or batch_day is None else "incremental"
-            day_str = "ALL" if batch_day is None else str(batch_day)
+            day_str = "ALL" if batch_day is None else (f"0-{batch_day_max}" if batch_day_max is not None else str(batch_day))
             
             logging.info(f"\n{'=' * 60}")
             logging.info(f"INTEGRATED IMPORT - Day {day_str} ({mode})")
@@ -492,7 +496,8 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                         filepath=org_file,
                         mode=mode,
                         source="SYNTHETIC",
-                        batch_day=batch_day
+                        batch_day=batch_day,
+                        batch_day_max=batch_day_max
                     )
                     org_stats = self._orgs_importer.get_import_stats()
                     self.import_stats['org_records_imported'] = org_stats.get('org_records_imported', 0)
@@ -504,7 +509,7 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                     self._safe_track_step_end(success=False, error=str(e))
                     logging.error(f"Organization import failed: {e}")
                     raise
-            
+
             # === IMPORT PERSONS ===
             logging.info(f"\n--- Importing Persons (Day {day_str}) ---")
             # Note: Cascading resolution (resolve_employer_groups) runs automatically
@@ -515,7 +520,8 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                     filepath=person_file,
                     mode=mode,
                     source="SYNTHETIC",
-                    batch_day=batch_day
+                    batch_day=batch_day,
+                    batch_day_max=batch_day_max
                 )
                 person_stats = self._people_importer.get_import_stats()
                 self.import_stats['person_records_imported'] = person_stats.get('person_records_imported', 0)
@@ -559,11 +565,12 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             contract_records_file: Optional[str] = None,
             person_dept_file: Optional[str] = None,
             batch_day: Optional[int] = None,
+            batch_day_max: Optional[int] = None,
             mode_override: Optional[str] = None
         ) -> Dict[str, int]:
             """
             Import extended synthetic data including departments and contracts.
-            
+
             Import order:
             1. Departments (needed by contracts and people)
             2. Organizations (needed by contracts)
@@ -572,7 +579,7 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             5. Persons
             6. Person-Department relationships
             7. Cross-entity links (Person->Org)
-            
+
             Args:
                 person_file: Path to person records CSV
                 org_file: Path to org records CSV
@@ -581,17 +588,20 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                 contract_records_file: Path to contract records CSV
                 person_dept_file: Path to person-department assignments CSV
                 batch_day: Day to import
+                batch_day_max: Max day to import (imports days 0..batch_day_max for snapshot)
                 mode_override: If set, overrides automatic mode detection.
                     Valid values: "initial", "incremental", "rebuild"
-            
+
             Returns:
                 Aggregated import statistics
             """
             if mode_override:
                 mode = mode_override
+            elif batch_day_max is not None:
+                mode = "initial"
             else:
                 mode = "initial" if batch_day == 0 or batch_day is None else "incremental"
-            day_str = "ALL" if batch_day is None else str(batch_day)
+            day_str = "ALL" if batch_day is None else (f"0-{batch_day_max}" if batch_day_max is not None else str(batch_day))
             
             logging.info(f"\n{'=' * 70}")
             logging.info(f"EXTENDED IMPORT - Day {day_str} ({mode})")
@@ -640,7 +650,8 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                         filepath=org_file,
                         mode=mode,
                         source="SYNTHETIC",
-                        batch_day=batch_day
+                        batch_day=batch_day,
+                        batch_day_max=batch_day_max
                     )
                     org_stats = self._orgs_importer.get_import_stats()
                     self.import_stats['org_records_imported'] = org_stats.get('org_records_imported', 0)
@@ -736,7 +747,8 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                     filepath=person_file,
                     mode=mode,
                     source="SYNTHETIC",
-                    batch_day=batch_day
+                    batch_day=batch_day,
+                    batch_day_max=batch_day_max
                 )
                 person_stats = self._people_importer.get_import_stats()
                 self.import_stats['person_records_imported'] = person_stats.get('person_records_imported', 0)
