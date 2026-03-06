@@ -79,26 +79,30 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
         # =====================================================================
         
         @staticmethod
-        def get_csv_size(filepath, encoding="utf-8", batch_day=None):
-            """Count records, optionally filtered by batch day."""
+        def get_csv_size(filepath, encoding="utf-8", batch_day=None, batch_day_max=None):
+            """Count records, optionally filtered by batch day or day range."""
             import pandas as pd
             df = pd.read_csv(filepath, low_memory=False)
             if batch_day is not None and 'BATCH_DAY' in df.columns:
                 df = df[df['BATCH_DAY'] == batch_day]
+            elif batch_day_max is not None and 'BATCH_DAY' in df.columns:
+                df = df[df['BATCH_DAY'] <= batch_day_max]
             return len(df)
-        
+
         @staticmethod
-        def get_rows(filepath, source="OWNERS", batch_day=None):
+        def get_rows(filepath, source="OWNERS", batch_day=None, batch_day_max=None):
             """Yield rows from CSV with source tagging and optional day filter."""
             import pandas as pd
             import numpy as np
-            
+
             df = pd.read_csv(filepath, low_memory=False)
             df['DATA_SOURCE'] = source
-            
-            # Filter by batch_day if specified
+
+            # Filter by batch_day (exact) or batch_day_max (range); exact takes precedence
             if batch_day is not None and 'BATCH_DAY' in df.columns:
                 df = df[df['BATCH_DAY'] == batch_day]
+            elif batch_day_max is not None and 'BATCH_DAY' in df.columns:
+                df = df[df['BATCH_DAY'] <= batch_day_max]
             
             if 'RECORD_ID' not in df.columns:
                 prefix = 3000000 if source == "OWNERS" else 4000000
@@ -125,9 +129,9 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
         # INITIAL LOAD (Day 0) - UPDATED WITH batch_day SUPPORT
         # =====================================================================
         
-        def import_initial_load(self, filepath: str, source: str = "OWNERS", batch_day=None):
+        def import_initial_load(self, filepath: str, source: str = "OWNERS", batch_day=None, batch_day_max=None):
             """Import initial load with full clustering."""
-            day_info = f" (Day {batch_day})" if batch_day is not None else ""
+            day_info = f" (Day {batch_day})" if batch_day is not None else (f" (Days 0-{batch_day_max})" if batch_day_max is not None else "")
             logging.info("=" * 70)
             logging.info(f"INITIAL LOAD - {source}{day_info}")
             logging.info("=" * 70)
@@ -144,12 +148,12 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             # Step 2: Import records
             self._track_step_start("person_import_records")
             try:
-                self._import_person_records(filepath, source, batch_day=batch_day)
+                self._import_person_records(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max)
                 self._track_step_end(success=True)
             except Exception as e:
                 self._track_step_end(success=False, error=str(e))
                 raise
-            
+
             # Step 2.5: Cascading resolution â€” resolve employer groups via OrganizationGroup
             # Without cascading: raw employerId (org record IDs) used directly in similarity.
             #   Records of same person at same true org may have DIFFERENT org record IDs
@@ -164,7 +168,13 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                     logging.warning(f"Cascading employer group resolution skipped: {e}")
             else:
                 logging.info("  Cascading resolution: DISABLED (using raw employerId)")
-            
+
+            # Step 2.6: Use department as proxy employer for null-employer records
+            try:
+                self.resolve_department_as_employer()
+            except Exception as e:
+                logging.warning(f"Department-as-employer resolution skipped: {e}")
+
             # Step 3: Create similarity
             self._track_step_start("person_create_similarity")
             try:
@@ -195,7 +205,7 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             # Finalize
             self._finalize_profiling()
         
-        def _import_person_records(self, filepath: str, source: str, batch_day=None):
+        def _import_person_records(self, filepath: str, source: str, batch_day=None, batch_day_max=None):
             """Import PersonRecord nodes from CSV with auto-detection of format."""
             import pandas as pd
             df_sample = pd.read_csv(filepath, nrows=1)
@@ -262,9 +272,9 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                     n.trueEntityId = item.TRUE_ENTITY_ID
                 """
             
-            size = self.get_csv_size(filepath, batch_day=batch_day)
+            size = self.get_csv_size(filepath, batch_day=batch_day, batch_day_max=batch_day_max)
             self._track_csv_load(filepath, size, source.lower())
-            self.batch_store(query, self.get_rows(filepath, source, batch_day=batch_day), size=size)
+            self.batch_store(query, self.get_rows(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max), size=size)
             self._track_person_records(source.lower(), size, 0)
             self.entity_metrics["new_records_imported"] = size
         
@@ -272,17 +282,17 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
         # INCREMENTAL UPDATE (Day N > 0) - UPDATED WITH batch_day SUPPORT
         # =====================================================================
         
-        def import_incremental(self, filepath: str, source: str = "OWNERS", batch_day=None):
+        def import_incremental(self, filepath: str, source: str = "OWNERS", batch_day=None, batch_day_max=None):
             """Import incremental update with affected-record re-clustering."""
             day_info = f" (Day {batch_day})" if batch_day is not None else ""
             logging.info("=" * 70)
             logging.info(f"INCREMENTAL UPDATE - {source}{day_info}")
             logging.info("=" * 70)
-            
+
             # Step 1: Import new records
             self._track_step_start("person_import_new_records")
             try:
-                new_count = self._import_new_records(filepath, source, batch_day=batch_day)
+                new_count = self._import_new_records(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max)
                 self.entity_metrics["new_records_imported"] = new_count
                 self._track_step_end(success=True)
             except Exception as e:
@@ -300,7 +310,13 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                     self.resolve_employer_groups()
                 except Exception as e:
                     logging.warning(f"Cascading employer group resolution skipped: {e}")
-            
+
+            # Step 1.6: Department as proxy employer for null-employer records
+            try:
+                self.resolve_department_as_employer()
+            except Exception as e:
+                logging.warning(f"Department-as-employer resolution skipped: {e}")
+
             # Step 2: Find affected records
             self._track_step_start("person_find_affected")
             try:
@@ -363,7 +379,7 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
         # FULL REBUILD (Decision engine triggered)
         # =====================================================================
         
-        def import_rebuild(self, filepath: str, source: str = "OWNERS", batch_day=None):
+        def import_rebuild(self, filepath: str, source: str = "OWNERS", batch_day=None, batch_day_max=None):
             """
             Full rebuild: import new day's records, then re-cluster entire graph.
             
@@ -382,7 +398,7 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             # Step 1: Import new records for this day
             self._track_step_start("person_import_records")
             try:
-                new_count = self._import_new_records(filepath, source, batch_day=batch_day)
+                new_count = self._import_new_records(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max)
                 self.entity_metrics["new_records_imported"] = new_count
                 self._track_step_end(success=True)
             except Exception as e:
@@ -395,7 +411,13 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                     self.resolve_employer_groups()
                 except Exception as e:
                     logging.warning(f"Cascading employer group resolution skipped: {e}")
-            
+
+            # Step 2.5: Department as proxy employer for null-employer records
+            try:
+                self.resolve_department_as_employer()
+            except Exception as e:
+                logging.warning(f"Department-as-employer resolution skipped: {e}")
+
             # Step 3: Delete existing clusters, relationships, and similarity edges
             self._track_step_start("person_rebuild_cleanup")
             try:
@@ -484,7 +506,7 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                 
                 logging.info("  Rebuild cleanup complete — graph structure cleared")
         
-        def _import_new_records(self, filepath: str, source: str, batch_day=None) -> int:
+        def _import_new_records(self, filepath: str, source: str, batch_day=None, batch_day_max=None) -> int:
             """Import new records with NewRecord label."""
             import pandas as pd
             df_sample = pd.read_csv(filepath, nrows=1)
@@ -526,9 +548,9 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                     n.importedAt = datetime()
                 """
             
-            size = self.get_csv_size(filepath, batch_day=batch_day)
+            size = self.get_csv_size(filepath, batch_day=batch_day, batch_day_max=batch_day_max)
             self._track_csv_load(filepath, size, f"{source.lower()}_incremental")
-            self.batch_store(query, self.get_rows(filepath, source, batch_day=batch_day), size=size)
+            self.batch_store(query, self.get_rows(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max), size=size)
             logging.info(f"  Imported {size:,} new records")
             return size
         
@@ -619,11 +641,15 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
         
         def _create_affected_similarity(self) -> int:
             """Create similarity edges for affected subgraph.
-            
+
             Employer-aware dual-signal matching:
             - Same employer + name similarity > 0.60: create edge (employer confirms)
             - Null employer + name similarity > threshold: create edge (name-only)
             - Different employer: no edge (employer disambiguates)
+
+            Note: resolve_department_as_employer() sets resolvedEmployerGroup for
+            null-employer records that have a department, so department blocking
+            is handled implicitly via the employer comparison logic.
             """
             self._validate_threshold()
             with self._driver.session(database=self._database) as session:
@@ -741,18 +767,18 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
         
         def resolve_employer_groups(self):
             """Resolve employer identity via OrganizationGroup (cascading resolution).
-            
+
             Maps PersonRecord.employerId (org record ID) → OrganizationGroup.clusterId
             by traversing: PersonRecord.employerId → Organization → OrganizationGroup.
-            
+
             Without this step, PersonRecords use raw employerId (org record IDs) for
             employer comparison. Two records of the same person may reference different
             org records of the same true org → treated as different employers → blocking.
-            
+
             With this step, org resolution discovers that different org records belong
             to the same OrganizationGroup → same resolvedEmployerGroup → same employer
             → lower threshold → higher recall.
-            
+
             Example:
               PersonRecord A → employerId "ORG_REC_001" (ACME CONSTRUCTION)
               PersonRecord B → employerId "ORG_REC_002" (ACME CONST LLC)
@@ -773,6 +799,58 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                 count = result['resolved'] if result else 0
                 logging.info(f"  Cascading resolution: resolved employer groups for {count:,} PersonRecords")
                 return count
+
+        def resolve_department_as_employer(self):
+            """Use department as proxy employer for records with null employer.
+
+            City employees have no employerId but do have a department assignment.
+            At scale, same-name employees in different departments cause massive
+            false positives because the null-employer path uses the standard
+            threshold (0.90) instead of blocking.
+
+            If person_dept_file is set (via set_person_dept_file()), creates
+            WORKS_FOR_DEPARTMENT links first to ensure they exist before resolving.
+
+            Sets resolvedEmployerGroup = 'DEPT_' + department.id for records
+            where employerId is null and a department link exists, enabling the
+            employer-blocking logic to disambiguate employees by department.
+            """
+            # Create dept links if file is available and links are missing
+            if hasattr(self, '_person_dept_file') and self._person_dept_file:
+                self._ensure_dept_links()
+
+            with self._driver.session(database=self._database) as session:
+                result = session.run("""
+                    MATCH (pr:PersonRecord)-[:WORKS_FOR_DEPARTMENT]->(d:Department)
+                    WHERE pr.employerId IS NULL AND pr.resolvedEmployerGroup IS NULL
+                    SET pr.resolvedEmployerGroup = 'DEPT_' + d.id
+                    RETURN count(pr) as resolved
+                """).single()
+                count = result['resolved'] if result else 0
+                logging.info(f"  Department-as-employer: resolved {count:,} null-employer records via department")
+                return count
+
+        def set_person_dept_file(self, filepath: str):
+            """Set the person-department assignments file for dept-as-employer resolution."""
+            self._person_dept_file = filepath
+
+        def _ensure_dept_links(self):
+            """Create WORKS_FOR_DEPARTMENT links from the dept assignments file."""
+            import os
+            import pandas as pd
+            filepath = self._person_dept_file
+            if not filepath or not os.path.exists(filepath):
+                return
+            df = pd.read_csv(filepath)
+            query = """
+            UNWIND $batch as item
+            MATCH (pr:PersonRecord {id: item.PERSON_RECORD_ID})
+            MATCH (d:Department {id: item.DEPARTMENT_ID})
+            MERGE (pr)-[:WORKS_FOR_DEPARTMENT]->(d)
+            """
+            with self._driver.session(database=self._database) as session:
+                session.run(query, {'batch': df.to_dict('records')})
+            logging.info(f"  Department links: ensured {len(df):,} PersonRecord->Department links")
         
         # =====================================================================
         # FULL CLUSTERING HELPERS
@@ -780,11 +858,15 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
         
         def _create_all_similarity(self):
             """Create similarity for all PersonRecords.
-            
+
             Employer-aware dual-signal matching:
             - Same employer + name similarity > 0.60: create edge
             - Null employer + name similarity > threshold: create edge
             - Different employer: no edge
+
+            Note: resolve_department_as_employer() sets resolvedEmployerGroup for
+            null-employer records that have a department, so department blocking
+            is handled implicitly via the employer comparison logic.
             """
             self._validate_threshold()
             with self._driver.session(database=self._database) as session:
@@ -884,14 +966,14 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
         # PUBLIC API
         # =====================================================================
         
-        def import_data(self, filepath: str, mode: str = "initial", source: str = "OWNERS", batch_day=None):
+        def import_data(self, filepath: str, mode: str = "initial", source: str = "OWNERS", batch_day=None, batch_day_max=None):
             """Main entry point matching other importers."""
             if mode == "initial":
-                self.import_initial_load(filepath, source, batch_day=batch_day)
+                self.import_initial_load(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max)
             elif mode == "rebuild":
-                self.import_rebuild(filepath, source, batch_day=batch_day)
+                self.import_rebuild(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max)
             else:
-                self.import_incremental(filepath, source, batch_day=batch_day)
+                self.import_incremental(filepath, source, batch_day=batch_day, batch_day_max=batch_day_max)
             
             return self.entity_metrics
         

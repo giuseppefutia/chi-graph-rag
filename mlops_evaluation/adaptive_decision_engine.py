@@ -5,9 +5,9 @@ A unified decision engine with progressive sophistication that learns from
 both outcomes and graph structure to make evidence-based decisions.
 
 Architecture:
-    Level 1 (Days 0-4):   Exploration - alternate algorithms to gather data
-    Level 2 (Days 5-14):  Outcome-Based - use algorithm with best average F1
-    Level 3 (Days 15+):   Context-Aware - predict best algorithm from graph dimensions
+    Level 1 (Days 0-4):   Exploration - alternate algorithms evenly (balanced sampling)
+    Level 2 (Days 5-14):  Outcome-Based - detrended F1 comparison with variance penalty
+    Level 3 (Days 15+):   Context-Aware - predict best algorithm from detrended dimension correlations
 
 Note on day numbering: day_count is incremented at the start of decide(),
 so the first call runs as day_count=1. EXPLORATION_DAYS=5 means
@@ -228,9 +228,12 @@ class AdaptiveDecisionResult:
     predictions: Dict[str, float] = field(default_factory=dict)
     key_dimensions: str = ""
     correlations: Dict[str, Dict[str, float]] = field(default_factory=dict)
-    
+
+    # Per-day similarity threshold (used by SmartCompositeEngine; None = use config default)
+    threshold: Optional[float] = None
+
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        d = {
             'action': self.action.value,
             'algorithm': self.algorithm,
             'reason': self.reason,
@@ -240,6 +243,9 @@ class AdaptiveDecisionResult:
             'predictions': self.predictions,
             'key_dimensions': self.key_dimensions,
         }
+        if self.threshold is not None:
+            d['threshold'] = self.threshold
+        return d
 
 
 # =============================================================================
@@ -633,9 +639,9 @@ class AdaptiveDecisionEngine:
     decisions about algorithm selection and rebuild timing.
     
     Levels:
-        1. Exploration (Days 0-5): Alternate algorithms to gather data
-        2. Outcome-Based (Days 5-15): Use algorithm with best average F1
-        3. Context-Aware (Days 15+): Predict based on graph dimensions
+        1. Exploration (Days 0-5): Alternate algorithms evenly for balanced sampling
+        2. Outcome-Based (Days 5-15): Detrended F1 comparison with variance penalty
+        3. Context-Aware (Days 15+): Predict based on detrended dimension correlations
     """
     
     # Configuration
@@ -671,7 +677,7 @@ class AdaptiveDecisionEngine:
         
         # Level 2: Outcome tracking (Person-based algorithm selection)
         self.algorithm_outcomes = {
-            'louvain': [],  # List of F1 scores
+            'louvain': [],  # List of (day, f1) tuples for detrended comparison
             'wcc': []
         }
         
@@ -758,8 +764,8 @@ class AdaptiveDecisionEngine:
         
         # Record for Level 2 (outcome-based)
         if self.last_algorithm:
-            self.algorithm_outcomes[self.last_algorithm].append(f1)
-            logging.info(f"Recorded (person): {self.last_algorithm} → F1={f1:.4f}")
+            self.algorithm_outcomes[self.last_algorithm].append((self.day_count, f1))
+            logging.info(f"Recorded (person): {self.last_algorithm} → F1={f1:.4f} (day {self.day_count})")
         
         # Record for Level 3 (context-aware)
         if self.last_algorithm and self.last_dimensions:
@@ -873,11 +879,12 @@ class AdaptiveDecisionEngine:
     
     def _exploration_decision(self, dims: GraphDimensions) -> AdaptiveDecisionResult:
         """
-        Alternate algorithms to gather data.
-        
-        Strategy: 2 Louvain, 1 WCC pattern (Louvain is safer default)
+        Alternate algorithms to gather balanced data.
+
+        Strategy: Alternate Louvain/WCC evenly for unbiased sampling.
+        Even days → WCC, odd days → Louvain (3:2 in 5 days).
         """
-        if self.day_count % 3 == 0:
+        if self.day_count % 2 == 0:
             algorithm = 'wcc'
         else:
             algorithm = 'louvain'
@@ -898,37 +905,47 @@ class AdaptiveDecisionEngine:
     def _outcome_based_decision(self, dims: GraphDimensions) -> AdaptiveDecisionResult:
         """
         Select algorithm with best historical performance.
-        
-        Uses average F1 with variance penalty.
+
+        Uses detrended F1 to remove the time confound (F1 naturally
+        declines as data accumulates), then applies variance penalty.
         """
-        louvain_scores = self.algorithm_outcomes['louvain']
-        wcc_scores = self.algorithm_outcomes['wcc']
-        
+        louvain_obs = self.algorithm_outcomes['louvain']
+        wcc_obs = self.algorithm_outcomes['wcc']
+
         # Need at least 2 observations each
-        if len(louvain_scores) < 2 or len(wcc_scores) < 2:
+        if len(louvain_obs) < 2 or len(wcc_obs) < 2:
+            # Balanced fallback: pick algorithm with fewer observations
+            if len(louvain_obs) <= len(wcc_obs):
+                fallback = 'louvain'
+            else:
+                fallback = 'wcc'
             return AdaptiveDecisionResult(
                 action=UpdateAction.INCREMENTAL,
-                algorithm='louvain',
-                reason='Insufficient data, using safe default',
+                algorithm=fallback,
+                reason=f'Insufficient data, collecting more {fallback} observations',
                 confidence=0.5,
                 level=DecisionLevel.OUTCOME_BASED,
                 graph_dimensions=dims,
             )
-        
-        # Compare recent performance (last 5)
-        louvain_recent = louvain_scores[-5:]
-        wcc_recent = wcc_scores[-5:]
-        
-        louvain_avg = statistics.mean(louvain_recent)
-        wcc_avg = statistics.mean(wcc_recent)
-        
+
+        # Compare recent performance (last 5), detrended
+        louvain_recent = louvain_obs[-5:]
+        wcc_recent = wcc_obs[-5:]
+
+        # Detrend: remove global F1 time trend
+        louvain_residuals = self._detrend(louvain_recent)
+        wcc_residuals = self._detrend(wcc_recent)
+
+        louvain_avg = statistics.mean(louvain_residuals)
+        wcc_avg = statistics.mean(wcc_residuals)
+
         # Penalize variance (prefer consistency)
-        louvain_std = statistics.stdev(louvain_recent) if len(louvain_recent) >= 2 else 0
-        wcc_std = statistics.stdev(wcc_recent) if len(wcc_recent) >= 2 else 0
-        
+        louvain_std = statistics.stdev(louvain_residuals) if len(louvain_residuals) >= 2 else 0
+        wcc_std = statistics.stdev(wcc_residuals) if len(wcc_residuals) >= 2 else 0
+
         louvain_score = louvain_avg - 0.3 * louvain_std
         wcc_score = wcc_avg - 0.3 * wcc_std
-        
+
         # Periodic exploration (uses dedicated RNG for reproducibility)
         if self._rng.random() < self.EXPLORATION_RATE_L2:
             algorithm = 'wcc' if louvain_score > wcc_score else 'louvain'
@@ -940,17 +957,23 @@ class AdaptiveDecisionEngine:
                 level=DecisionLevel.OUTCOME_BASED,
                 graph_dimensions=dims,
             )
-        
+
+        # Raw F1 for display
+        louvain_raw_avg = statistics.mean([f1 for _, f1 in louvain_recent])
+        wcc_raw_avg = statistics.mean([f1 for _, f1 in wcc_recent])
+
         # Exploit best
         if louvain_score >= wcc_score:
             algorithm = 'louvain'
-            confidence = min(0.85, 0.5 + (louvain_avg - wcc_avg) * 2)
-            reason = f'Louvain outperforming (F1: {louvain_avg:.1%} vs {wcc_avg:.1%})'
+            confidence = min(0.85, 0.5 + abs(louvain_avg - wcc_avg) * 2)
+            reason = (f'Louvain outperforming (detrended: {louvain_avg:+.4f} vs {wcc_avg:+.4f}, '
+                      f'raw F1: {louvain_raw_avg:.1%} vs {wcc_raw_avg:.1%})')
         else:
             algorithm = 'wcc'
-            confidence = min(0.85, 0.5 + (wcc_avg - louvain_avg) * 2)
-            reason = f'WCC outperforming (F1: {wcc_avg:.1%} vs {louvain_avg:.1%})'
-        
+            confidence = min(0.85, 0.5 + abs(wcc_avg - louvain_avg) * 2)
+            reason = (f'WCC outperforming (detrended: {wcc_avg:+.4f} vs {louvain_avg:+.4f}, '
+                      f'raw F1: {wcc_raw_avg:.1%} vs {louvain_raw_avg:.1%})')
+
         return AdaptiveDecisionResult(
             action=UpdateAction.INCREMENTAL,
             algorithm=algorithm,
@@ -958,7 +981,7 @@ class AdaptiveDecisionEngine:
             confidence=confidence,
             level=DecisionLevel.OUTCOME_BASED,
             graph_dimensions=dims,
-            predictions={'louvain': louvain_avg, 'wcc': wcc_avg},
+            predictions={'louvain': louvain_raw_avg, 'wcc': wcc_raw_avg},
         )
     
     # =========================================================================
@@ -1026,8 +1049,8 @@ class AdaptiveDecisionEngine:
         Falls back to empirical average if correlations are not meaningful.
         """
         # Get empirical average (always needed as baseline or fallback)
-        scores = self.algorithm_outcomes.get(algorithm, [])
-        empirical = statistics.mean(scores[-5:]) if len(scores) >= 1 else 0.5
+        obs = self.algorithm_outcomes.get(algorithm, [])
+        empirical = statistics.mean([f1 for _, f1 in obs[-5:]]) if len(obs) >= 1 else 0.5
         
         # If no correlations learned for this algorithm, use pure empirical
         if algorithm not in self.correlations or not self.correlations[algorithm]:
@@ -1063,42 +1086,51 @@ class AdaptiveDecisionEngine:
     def _update_correlations(self):
         """
         Update dimension → F1 correlations for each algorithm.
-        
-        Computes Pearson correlation between each dimension and F1 score.
+
+        Computes Pearson correlation between DETRENDED dimension values
+        and DETRENDED F1 scores, removing spurious time-driven correlations.
         """
         for algo in ['louvain', 'wcc']:
             obs = [(d, f1) for d, a, f1 in self.dimension_outcomes if a == algo]
-            
+
             if len(obs) < 5:
                 continue
-            
+
             self.correlations[algo] = {}
-            
+
+            # Extract days and detrend F1 by its own time trend
+            days = [d.day for d, _ in obs]
+            f1_values = [f1 for _, f1 in obs]
+            f1_detrended = self._remove_linear_trend(days, f1_values)
+
             for dim_name in ['modularity', 'edge_weight_std', 'singleton_ratio',
                             'cross_cluster_edge_ratio', 'giant_component_ratio',
                             'edge_density', 'modularity_delta']:
                 try:
                     dim_values = [getattr(d, dim_name, 0) for d, _ in obs]
-                    f1_values = [f1 for _, f1 in obs]
-                    
+
                     # Detect constant dimensions (zero variance → Pearson undefined → returns 0.0)
                     if len(set(dim_values)) <= 1:
                         logging.debug(
                             f"Dimension '{dim_name}' is constant ({dim_values[0]:.4f}) for {algo} "
                             f"across {len(obs)} observations — correlation is undefined, treating as 0.0"
                         )
-                    
-                    corr = self._pearson(dim_values, f1_values)
+
+                    # Detrend dimension values by their own time trend
+                    dim_detrended = self._remove_linear_trend(days, dim_values)
+
+                    # Correlate detrended dimension with detrended F1
+                    corr = self._pearson(dim_detrended, f1_detrended)
                     self.correlations[algo][dim_name] = corr
                 except Exception:
                     pass
-            
+
             # Log top correlations
             if self.correlations[algo]:
-                sorted_corrs = sorted(self.correlations[algo].items(), 
+                sorted_corrs = sorted(self.correlations[algo].items(),
                                      key=lambda x: abs(x[1]), reverse=True)
                 top_3 = sorted_corrs[:3]
-                logging.info(f"Correlations for {algo}: {top_3}")
+                logging.info(f"Correlations for {algo} (detrended): {top_3}")
     
     def _explain_dimensions(self, dims: GraphDimensions) -> str:
         """Generate human-readable explanation of key dimensions (both subgraphs)."""
@@ -1266,7 +1298,67 @@ class AdaptiveDecisionEngine:
         den = sum((xi - mean_x) ** 2 for xi in x)
         
         return num / den if den != 0 else 0.0
-    
+
+    @staticmethod
+    def _remove_linear_trend(days: List[int], values: List[float]) -> List[float]:
+        """
+        Remove linear time trend from a series.
+
+        Fits values = a + b*day and returns residuals (values - fitted).
+        Used to detrend both dimension values and F1 values before
+        computing correlations, eliminating spurious time-driven correlations.
+        """
+        n = len(days)
+        if n < 2:
+            return list(values)
+
+        mean_day = sum(days) / n
+        mean_val = sum(values) / n
+
+        numerator = sum((d - mean_day) * (v - mean_val) for d, v in zip(days, values))
+        denominator = sum((d - mean_day) ** 2 for d in days)
+
+        if denominator == 0:
+            return list(values)
+
+        slope = numerator / denominator
+        intercept = mean_val - slope * mean_day
+
+        return [v - (intercept + slope * d) for d, v in zip(days, values)]
+
+    def _detrend(self, day_value_pairs: List[tuple]) -> List[float]:
+        """
+        Remove global F1 time trend from algorithm-specific observations.
+
+        Computes a global time trend from ALL quality_history entries,
+        then returns residuals (actual - expected) for the given observations.
+        This removes the confound that F1 naturally declines as data
+        accumulates, allowing fair comparison of algorithms tested on
+        different days.
+        """
+        # Build global trend from all quality observations
+        all_days = [q['day'] for q in self.quality_history if 'day' in q and 'f1' in q]
+        all_f1s = [q['f1'] for q in self.quality_history if 'day' in q and 'f1' in q]
+
+        if len(all_days) < 2:
+            return [f1 for _, f1 in day_value_pairs]
+
+        # Compute linear trend: f1_expected(day) = intercept + slope * day
+        n = len(all_days)
+        mean_day = sum(all_days) / n
+        mean_f1 = sum(all_f1s) / n
+
+        numerator = sum((d - mean_day) * (f - mean_f1) for d, f in zip(all_days, all_f1s))
+        denominator = sum((d - mean_day) ** 2 for d in all_days)
+
+        if denominator == 0:
+            return [f1 for _, f1 in day_value_pairs]
+
+        slope = numerator / denominator
+        intercept = mean_f1 - slope * mean_day
+
+        return [f1 - (intercept + slope * day) for day, f1 in day_value_pairs]
+
     # =========================================================================
     # EXPORT & ANALYSIS — NOW INCLUDES ORG DATA
     # =========================================================================
@@ -1288,19 +1380,23 @@ class AdaptiveDecisionEngine:
             'quality_history': self.quality_history,
             'org_quality_history': self.org_quality_history,
             'algorithm_outcomes': {
-                'louvain': self.algorithm_outcomes['louvain'],
-                'wcc': self.algorithm_outcomes['wcc'],
+                'louvain': [f1 for _, f1 in self.algorithm_outcomes['louvain']],
+                'wcc': [f1 for _, f1 in self.algorithm_outcomes['wcc']],
+            },
+            'algorithm_outcomes_with_days': {
+                'louvain': [{'day': d, 'f1': f1} for d, f1 in self.algorithm_outcomes['louvain']],
+                'wcc': [{'day': d, 'f1': f1} for d, f1 in self.algorithm_outcomes['wcc']],
             },
             'dimension_history': [d.to_dict() for d in self.dimension_tracker.history],
             'correlations': self.correlations,
             'rebuild_history': self.rebuild_history,
             'summary': {
                 'louvain_avg_f1': (
-                    statistics.mean(self.algorithm_outcomes['louvain'][-5:])
+                    statistics.mean([f1 for _, f1 in self.algorithm_outcomes['louvain'][-5:]])
                     if self.algorithm_outcomes['louvain'] else 0
                 ),
                 'wcc_avg_f1': (
-                    statistics.mean(self.algorithm_outcomes['wcc'][-5:])
+                    statistics.mean([f1 for _, f1 in self.algorithm_outcomes['wcc'][-5:]])
                     if self.algorithm_outcomes['wcc'] else 0
                 ),
                 'total_rebuilds': len(self.rebuild_history),
@@ -1380,9 +1476,9 @@ if __name__ == "__main__":
     print("=" * 70)
     
     print("\n--- Decision Levels ---")
-    print("Level 1 (Days 0-5):   Exploration - alternate algorithms")
-    print("Level 2 (Days 5-15):  Outcome-Based - use best average F1")
-    print("Level 3 (Days 15+):   Context-Aware - predict from graph dimensions")
+    print("Level 1 (Days 0-5):   Exploration - alternate algorithms evenly")
+    print("Level 2 (Days 5-15):  Outcome-Based - detrended F1 comparison")
+    print("Level 3 (Days 15+):   Context-Aware - detrended dimension correlations")
     
     print("\n--- Person Dimensions Tracked ---")
     dims = GraphDimensions()

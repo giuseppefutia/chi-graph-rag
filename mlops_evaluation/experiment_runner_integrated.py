@@ -165,9 +165,24 @@ class IntegratedDayResult:
     
     # GIM/Adaptive-specific metrics
     gim_metrics: Dict[str, Any] = field(default_factory=dict)
-    
+
+    # Marginal F1 gain per rebuild (populated only on rebuild days)
+    is_rebuild: bool = False
+    person_f1_before_rebuild: float = 0.0
+    person_f1_after_rebuild: float = 0.0
+    person_marginal_f1_gain: float = 0.0
+    rebuild_duration_sec: float = 0.0
+    rebuild_roi: float = 0.0  # marginal_gain / duration
+
+    # Parallel rebuild tracking
+    parallel_rebuild_in_progress: bool = False
+    parallel_rebuild_days_remaining: int = 0
+    parallel_swap_occurred: bool = False
+    pre_swap_live_f1: float = 0.0
+    post_swap_rebuilt_f1: float = 0.0
+
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        d = {
             'day': self.day,
             'timestamp': self.timestamp,
             'skipped': self.skipped,
@@ -190,6 +205,38 @@ class IntegratedDayResult:
             'total_records_processed': self.total_records_processed,
             'gim_metrics': self.gim_metrics,
         }
+        if self.is_rebuild:
+            d['rebuild_analysis'] = {
+                'person_f1_before': self.person_f1_before_rebuild,
+                'person_f1_after': self.person_f1_after_rebuild,
+                'person_marginal_f1_gain': self.person_marginal_f1_gain,
+                'rebuild_duration_sec': self.rebuild_duration_sec,
+                'rebuild_roi': self.rebuild_roi,
+            }
+        if self.parallel_rebuild_in_progress or self.parallel_swap_occurred:
+            d['parallel_rebuild'] = {
+                'in_progress': self.parallel_rebuild_in_progress,
+                'days_remaining': self.parallel_rebuild_days_remaining,
+                'swap_occurred': self.parallel_swap_occurred,
+                'pre_swap_live_f1': self.pre_swap_live_f1,
+                'post_swap_rebuilt_f1': self.post_swap_rebuilt_f1,
+            }
+        return d
+
+
+@dataclass
+class ParallelRebuildState:
+    """Tracks an in-progress background rebuild for the parallel-rebuild simulation."""
+    snapshot_day: int
+    duration: int
+    completion_day: int  # snapshot_day + duration
+    backlog_days: List[int] = field(default_factory=list)
+
+    def is_complete(self, current_day: int) -> bool:
+        return current_day >= self.completion_day
+
+    def add_to_backlog(self, day: int):
+        self.backlog_days.append(day)
 
 
 @dataclass
@@ -239,7 +286,9 @@ class IntegratedExperimentConfig:
     force_clustering_algorithm: Optional[str] = None  # "louvain" or "wcc" — overrides engine selection
     rebuild_every_n_days: Optional[int] = None         # Scheduled rebuilds every N days (overrides engine)
     suppress_engine_rebuilds: bool = False              # Ignore engine rebuild requests (--no-rebuilds)
-    
+    enable_parallel_rebuild: bool = False               # Simulate realistic rebuild latency (blue-green)
+    parallel_rebuild_duration: int = 3                  # K: simulated days per rebuild
+
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
         d['neo4j_password'] = '***'
@@ -263,11 +312,18 @@ class IntegratedExperimentReport:
     person_final_precision: float = 0.0
     person_final_recall: float = 0.0
     person_final_f1: float = 0.0
+    person_auc_f1: float = 0.0  # Area Under the F1 Curve (mean daily F1)
     person_clusters: int = 0
     org_final_precision: float = 0.0
     org_final_recall: float = 0.0
     org_final_f1: float = 0.0
+    org_auc_f1: float = 0.0  # Area Under the F1 Curve (mean daily F1)
     org_clusters: int = 0
+    # Normalized final comparison: F1 after a final full rebuild for all strategies
+    person_normalized_f1: float = 0.0
+    org_normalized_f1: float = 0.0
+    total_rebuilds: int = 0
+    rebuild_marginal_gains: List[Dict[str, Any]] = field(default_factory=list)
     total_cross_entity_links: int = 0
     cross_entity_accuracy: float = 0.0
     total_departments: int = 0
@@ -280,6 +336,9 @@ class IntegratedExperimentReport:
     decisions_made: int = 0
     algorithm_switches: int = 0
     anomalies: List[Dict[str, Any]] = field(default_factory=list)
+    # Parallel rebuild summary
+    parallel_rebuild_swaps: int = 0
+    parallel_rebuild_duration_k: int = 0
     
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -299,13 +358,23 @@ class IntegratedExperimentReport:
                 'precision': self.person_final_precision,
                 'recall': self.person_final_recall,
                 'f1': self.person_final_f1,
+                'auc_f1': self.person_auc_f1,
+                'normalized_f1': self.person_normalized_f1,
                 'clusters': self.person_clusters,
             },
             'org_quality': {
                 'precision': self.org_final_precision,
                 'recall': self.org_final_recall,
                 'f1': self.org_final_f1,
+                'auc_f1': self.org_auc_f1,
+                'normalized_f1': self.org_normalized_f1,
                 'clusters': self.org_clusters,
+            },
+            'rebuild_analysis': {
+                'total_rebuilds': self.total_rebuilds,
+                'marginal_gains': self.rebuild_marginal_gains,
+                'parallel_rebuild_swaps': self.parallel_rebuild_swaps,
+                'parallel_rebuild_duration_k': self.parallel_rebuild_duration_k,
             },
             'cross_entity': {
                 'total_links': self.total_cross_entity_links,
@@ -364,7 +433,59 @@ class IntegratedExperimentRunner:
         if config.suppress_engine_rebuilds:
             logging.info("ENGINE REBUILDS SUPPRESSED: engine rebuild requests will be logged but not executed")
         self.previous_clustering_algorithm = self.current_clustering_algorithm
-    
+
+        # Parallel rebuild state
+        self.active_rebuild: Optional[ParallelRebuildState] = None
+        self.live_database: str = config.neo4j_database
+        self.shadow_database: str = f"{config.neo4j_database}rebuild"
+        if config.enable_parallel_rebuild:
+            logging.info(f"PARALLEL REBUILD ENABLED: K={config.parallel_rebuild_duration} days, "
+                        f"databases: {self.live_database} / {self.shadow_database}")
+
+    # =====================================================================
+    # DATABASE MANAGEMENT (for parallel rebuild)
+    # =====================================================================
+
+    def _create_database(self, name: str):
+        """Create a Neo4j database via the system database."""
+        with self.driver.session(database="system") as session:
+            session.run(f"CREATE DATABASE `{name}` IF NOT EXISTS")
+        time.sleep(2)  # wait for DB to become available
+        logging.info(f"Database '{name}' created/verified")
+
+    def _drop_database(self, name: str):
+        """Drop a Neo4j database via the system database."""
+        with self.driver.session(database="system") as session:
+            session.run(f"DROP DATABASE `{name}` IF EXISTS")
+        logging.info(f"Database '{name}' dropped")
+
+    def _clear_target_database(self, name: str):
+        """Clear a target database by dropping and recreating it."""
+        self._drop_database(name)
+        self._create_database(name)
+        logging.info(f"Database '{name}' cleared (drop+recreate)")
+
+    def _switch_database(self, new_database: str):
+        """Switch all components (importer, engines, config) to target database."""
+        old_db = self.live_database
+        self.live_database = new_database
+        self.config.neo4j_database = new_database
+        # Importer + sub-importers
+        if hasattr(self, 'importer') and self.importer:
+            self.importer._database = new_database
+            if hasattr(self.importer, '_people_importer') and self.importer._people_importer:
+                self.importer._people_importer._database = new_database
+            if hasattr(self.importer, '_orgs_importer') and self.importer._orgs_importer:
+                self.importer._orgs_importer._database = new_database
+        # Decision engines
+        if self.gim_adapter:
+            self.gim_adapter.database = new_database
+            if hasattr(self.gim_adapter, 'dimension_tracker'):
+                self.gim_adapter.dimension_tracker.database = new_database
+            if hasattr(self.gim_adapter, 'analyzer'):
+                self.gim_adapter.analyzer.database = new_database
+        logging.info(f"Switched database: {old_db} -> {new_database}")
+
     def setup(self):
         """Initialize connections and components."""
         import random
@@ -394,6 +515,12 @@ class IntegratedExperimentRunner:
             with self.driver.session(database=self.config.neo4j_database) as session:
                 session.run("MATCH (n) DETACH DELETE n")
             logging.info("Database cleared")
+
+        # Parallel rebuild: create shadow database
+        if self.config.enable_parallel_rebuild:
+            self._create_database(self.shadow_database)
+            if self.config.clear_database:
+                self._clear_target_database(self.shadow_database)
         
         try:
             try:
@@ -419,6 +546,15 @@ class IntegratedExperimentRunner:
                     self.gim_adapter = AdaptiveDecisionEngine(self.driver, self.config.neo4j_database, seed=self.config.seed)
                     self.decision_engine = None  # Not using rule-based engine
                     logging.info("Adaptive DecisionEngine initialized (graph-contextual)")
+                elif self.config.decision_engine_mode == 'smart':
+                    # Use Smart Composite engine (Thompson Sampling over algo+threshold)
+                    try:
+                        from .smart_composite_engine import SmartCompositeEngine
+                    except ImportError:
+                        from smart_composite_engine import SmartCompositeEngine
+                    self.gim_adapter = SmartCompositeEngine(self.driver, self.config.neo4j_database, seed=self.config.seed)
+                    self.decision_engine = None
+                    logging.info("SmartCompositeEngine initialized (Thompson Sampling)")
                 elif self.config.decision_engine_mode == 'gim':
                     # Use GIM-based decision engine
                     try:
@@ -456,10 +592,16 @@ class IntegratedExperimentRunner:
             if self.config.person_ground_truth_path and os.path.exists(self.config.person_ground_truth_path):
                 self.person_evaluator = EntityResolutionEvaluator(self.config.person_ground_truth_path)
                 logging.info(f"Loaded person ground truth from {self.config.person_ground_truth_path}")
-            
+                # Load batch day mapping for per-day ground truth slicing
+                if self.config.person_data_path and os.path.exists(self.config.person_data_path):
+                    self.person_evaluator.load_record_batch_days(self.config.person_data_path)
+
             if self.config.org_ground_truth_path and os.path.exists(self.config.org_ground_truth_path):
                 self.org_evaluator = EntityResolutionEvaluator(self.config.org_ground_truth_path)
                 logging.info(f"Loaded org ground truth from {self.config.org_ground_truth_path}")
+                # Load batch day mapping for per-day ground truth slicing
+                if self.config.org_data_path and os.path.exists(self.config.org_data_path):
+                    self.org_evaluator.load_record_batch_days(self.config.org_data_path)
         except ImportError:
             logging.warning("EntityResolutionEvaluator not available")
         
@@ -572,11 +714,22 @@ class IntegratedExperimentRunner:
             recommended_clustering = self.config.force_clustering_algorithm
             decision['clustering_algorithm'] = recommended_clustering
         
+        need_importer_recreate = False
         if recommended_clustering != self.current_clustering_algorithm:
             logging.info(f"  Switching clustering: {self.current_clustering_algorithm} -> {recommended_clustering}")
             self.current_clustering_algorithm = recommended_clustering
-            self.importer = self._create_profiled_importer(use_louvain=(recommended_clustering == "louvain"))
-        
+            need_importer_recreate = True
+
+        # Propagate per-day threshold from decision (SmartCompositeEngine)
+        recommended_threshold = decision.get('threshold')
+        if recommended_threshold is not None and recommended_threshold != self.config.person_similarity_threshold:
+            logging.info(f"  Switching threshold: {self.config.person_similarity_threshold} -> {recommended_threshold}")
+            self.config.person_similarity_threshold = recommended_threshold
+            need_importer_recreate = True
+
+        if need_importer_recreate:
+            self.importer = self._create_profiled_importer(use_louvain=(self.current_clustering_algorithm == "louvain"))
+
         day_result.update_decision = decision.get('update_decision', '')
         day_result.clustering_algorithm = recommended_clustering
         day_result.decision_reason = decision.get('reason', '')
@@ -596,18 +749,63 @@ class IntegratedExperimentRunner:
             import_mode = None  # Let importer auto-detect (initial)
         else:
             import_mode = None  # Let importer auto-detect (incremental)
-        
+
         # Scheduled rebuild override (--rebuild-every N)
         if self.config.rebuild_every_n_days and day > 0:
             if day % self.config.rebuild_every_n_days == 0:
                 import_mode = 'rebuild'
                 day_result.update_decision = 'full_rebuild'
                 logging.info(f"  Import mode: SCHEDULED REBUILD (every {self.config.rebuild_every_n_days} days)")
-        
+
+        # === PARALLEL REBUILD: intercept rebuild triggers ===
+        if self.config.enable_parallel_rebuild and day > 0:
+            # Check if a rebuild completes today (before processing new data)
+            if self.active_rebuild and self.active_rebuild.is_complete(day):
+                logging.info(f"  PARALLEL REBUILD COMPLETING: snapshot day {self.active_rebuild.snapshot_day}, "
+                            f"backlog days {self.active_rebuild.backlog_days}")
+                pre_swap_f1 = last_person_quality.get('f1', 0)
+                try:
+                    post_swap_f1 = self._execute_parallel_swap(day, person_path, org_path)
+                    day_result.parallel_swap_occurred = True
+                    day_result.pre_swap_live_f1 = pre_swap_f1
+                    day_result.post_swap_rebuilt_f1 = post_swap_f1
+                    day_result.is_rebuild = True
+                    day_result.person_f1_before_rebuild = pre_swap_f1
+                    logging.info(f"  SWAP COMPLETE: F1 {pre_swap_f1:.4f} -> {post_swap_f1:.4f}")
+                except Exception as e:
+                    logging.error(f"  PARALLEL SWAP FAILED: {e}")
+                    day_result.parallel_swap_occurred = False
+                self.active_rebuild = None  # Always reset, even on failure
+
+            # If a rebuild was requested, start a parallel rebuild instead of executing inline
+            if import_mode == 'rebuild' and self.active_rebuild is None:
+                K = self.config.parallel_rebuild_duration
+                self.active_rebuild = ParallelRebuildState(
+                    snapshot_day=day, duration=K, completion_day=day + K)
+                logging.info(f"  PARALLEL REBUILD TRIGGERED: snapshot day {day}, "
+                            f"completes day {day + K} (K={K})")
+                import_mode = None  # Continue incremental on live database
+            elif import_mode == 'rebuild' and self.active_rebuild is not None:
+                logging.info(f"  REBUILD SKIPPED: parallel rebuild already in progress "
+                            f"(snapshot day {self.active_rebuild.snapshot_day}, "
+                            f"completes day {self.active_rebuild.completion_day})")
+                import_mode = None  # Continue incremental
+
+            # Track backlog for in-progress rebuild (exclude snapshot day — already in snapshot)
+            if self.active_rebuild and not self.active_rebuild.is_complete(day) and day > self.active_rebuild.snapshot_day:
+                self.active_rebuild.add_to_backlog(day)
+                day_result.parallel_rebuild_in_progress = True
+                day_result.parallel_rebuild_days_remaining = self.active_rebuild.completion_day - day
+
+        # Track rebuild for marginal F1 gain analysis (non-parallel mode)
+        elif import_mode == 'rebuild' and day > 0:
+            day_result.is_rebuild = True
+            day_result.person_f1_before_rebuild = last_person_quality.get('f1', 0)
+
         logging.info(f"\n--- Importing Data (Day {day}) ---")
         try:
-            # Use extended import when contract data is available
-            if self.config.contract_records_data_path:
+            # Use extended import when contract or department data is available
+            if self.config.contract_records_data_path or self.config.department_data_path:
                 stats = self.importer.import_extended_data(
                     person_file=person_path,
                     org_file=org_path,
@@ -638,7 +836,7 @@ class IntegratedExperimentRunner:
                 org_result.total_records = self._get_record_count("organization")
                 org_result.total_clusters = self._get_cluster_count("organization")
                 org_result.affected_records = stats.get('org_affected_records', org_result.records_processed)
-                quality = self._evaluate_entity_quality("organization")
+                quality = self._evaluate_entity_quality("organization", day=day)
                 org_result.resolution_precision = quality.get('precision', 0)
                 org_result.resolution_recall = quality.get('recall', 0)
                 org_result.resolution_f1 = quality.get('f1', 0)
@@ -667,7 +865,7 @@ class IntegratedExperimentRunner:
                 person_result.total_records = self._get_record_count("person")
                 person_result.total_clusters = self._get_cluster_count("person")
                 person_result.affected_records = stats.get('person_affected_records', person_result.records_processed)
-                quality = self._evaluate_entity_quality("person")
+                quality = self._evaluate_entity_quality("person", day=day)
                 person_result.resolution_precision = quality.get('precision', 0)
                 person_result.resolution_recall = quality.get('recall', 0)
                 person_result.resolution_f1 = quality.get('f1', 0)
@@ -696,9 +894,113 @@ class IntegratedExperimentRunner:
             (day_result.person_result.records_processed if day_result.person_result else 0) +
             (day_result.org_result.records_processed if day_result.org_result else 0)
         )
+
+        # Compute marginal F1 gain for rebuild days
+        if day_result.is_rebuild:
+            if day_result.parallel_swap_occurred:
+                # For parallel rebuilds, the post-swap F1 comes from the swap evaluation
+                day_result.person_f1_after_rebuild = day_result.post_swap_rebuilt_f1
+            elif day_result.person_result:
+                day_result.person_f1_after_rebuild = day_result.person_result.resolution_f1
+            day_result.person_marginal_f1_gain = (
+                day_result.person_f1_after_rebuild - day_result.person_f1_before_rebuild
+            )
+            day_result.rebuild_duration_sec = day_result.total_duration_sec
+            day_result.rebuild_roi = (
+                day_result.person_marginal_f1_gain / max(0.001, day_result.rebuild_duration_sec)
+            )
+            logging.info(f"  Rebuild analysis: F1 {day_result.person_f1_before_rebuild:.4f} -> "
+                         f"{day_result.person_f1_after_rebuild:.4f} "
+                         f"(+{day_result.person_marginal_f1_gain:+.4f}, "
+                         f"ROI={day_result.rebuild_roi:.6f}/s)")
+
         logging.info(f"\nDay {day} complete: {day_result.total_duration_sec:.2f}s, {day_result.total_records_processed} records")
         return day_result
     
+    # =========================================================================
+    # PARALLEL REBUILD SWAP
+    # =========================================================================
+
+    def _execute_parallel_swap(self, current_day: int, person_path: str, org_path: str) -> float:
+        """
+        Execute the parallel rebuild: import snapshot into shadow DB, replay backlog, swap.
+
+        Returns the post-swap person F1 on the rebuilt database.
+        """
+        rebuild = self.active_rebuild
+        shadow = self.shadow_database
+        old_live = self.live_database
+
+        logging.info(f"  === EXECUTING PARALLEL SWAP ===")
+        logging.info(f"  Snapshot day: {rebuild.snapshot_day}, backlog: {rebuild.backlog_days}")
+        logging.info(f"  Shadow DB: {shadow}, Live DB: {old_live}")
+        swap_start = time.time()
+
+        # 1. Clear the shadow database
+        self._clear_target_database(shadow)
+
+        # 2. Switch importer to shadow database
+        self._switch_database(shadow)
+
+        # 3. Import snapshot (days 0..snapshot_day) as initial load
+        logging.info(f"  Importing snapshot (days 0-{rebuild.snapshot_day}) into {shadow}...")
+        if self.config.contract_records_data_path or self.config.department_data_path:
+            self.importer.import_extended_data(
+                person_file=person_path,
+                org_file=self.config.org_data_path,
+                department_file=self.config.department_data_path,
+                contract_file=self.config.contract_data_path,
+                contract_records_file=self.config.contract_records_data_path,
+                person_dept_file=self.config.person_dept_assignments_path,
+                batch_day_max=rebuild.snapshot_day,
+                mode_override='initial'
+            )
+        else:
+            self.importer.import_integrated_data(
+                person_file=person_path,
+                org_file=self.config.org_data_path,
+                batch_day_max=rebuild.snapshot_day,
+                mode_override='initial'
+            )
+
+        # 4. Replay backlog days incrementally on shadow
+        for backlog_day in rebuild.backlog_days:
+            logging.info(f"  Replaying backlog day {backlog_day} on {shadow}...")
+            if self.config.contract_records_data_path or self.config.department_data_path:
+                self.importer.import_extended_data(
+                    person_file=person_path,
+                    org_file=self.config.org_data_path,
+                    department_file=self.config.department_data_path,
+                    contract_file=self.config.contract_data_path,
+                    contract_records_file=self.config.contract_records_data_path,
+                    person_dept_file=self.config.person_dept_assignments_path,
+                    batch_day=backlog_day,
+                    mode_override=None  # auto-detect: incremental
+                )
+            else:
+                self.importer.import_integrated_data(
+                    person_file=person_path,
+                    org_file=self.config.org_data_path,
+                    batch_day=backlog_day,
+                    mode_override=None
+                )
+
+        # 5. Evaluate quality on the rebuilt database
+        rebuilt_f1 = 0.0
+        try:
+            quality = self._evaluate_entity_quality("person", day=current_day)
+            rebuilt_f1 = quality.get('f1', 0.0)
+        except Exception as e:
+            logging.error(f"  Post-swap evaluation failed: {e}")
+
+        # 6. Swap: shadow becomes live, old live becomes new shadow
+        self.shadow_database = old_live
+        # self.live_database already points to shadow from _switch_database() in step 2
+
+        swap_duration = time.time() - swap_start
+        logging.info(f"  Swap completed in {swap_duration:.2f}s, rebuilt F1={rebuilt_f1:.4f}")
+        return rebuilt_f1
+
     # =========================================================================
     # COUNT RECORDS FROM CSV
     # =========================================================================
@@ -740,7 +1042,7 @@ class IntegratedExperimentRunner:
         
         # Use GIM/Adaptive adapter if configured
         if self.gim_adapter is not None:
-            if self.config.decision_engine_mode == 'adaptive':
+            if self.config.decision_engine_mode in ('adaptive', 'smart'):
                 return self._get_adaptive_decision(day, entity_type, last_quality)
             else:
                 return self._get_gim_decision(day, entity_type, last_quality)
@@ -813,6 +1115,7 @@ class IntegratedExperimentRunner:
                 'reason': reason,
                 'level': level,
                 'gim_metrics': gim_metrics,
+                'threshold': result.threshold,
             }
             
         except Exception as e:
@@ -820,11 +1123,12 @@ class IntegratedExperimentRunner:
             import traceback
             traceback.print_exc()
             return {
-                'update_decision': self.config.update_strategy, 
-                'clustering_algorithm': self.current_clustering_algorithm, 
+                'update_decision': self.config.update_strategy,
+                'clustering_algorithm': self.current_clustering_algorithm,
                 'reason': f'Adaptive fallback due to error: {e}',
                 'level': 0,
-                'gim_metrics': {}
+                'gim_metrics': {},
+                'threshold': None,
             }
     
     def _get_gim_decision(self, day: int, entity_type: str, last_quality: Dict[str, float]) -> Dict[str, Any]:
@@ -1018,30 +1322,46 @@ class IntegratedExperimentRunner:
                 'reason': f'Fallback due to error: {e}'
             }
     
-    def _evaluate_entity_quality(self, entity_type: str, importer=None) -> Dict[str, float]:
-        """Evaluate clustering quality against ground truth."""
+    def _evaluate_entity_quality(self, entity_type: str, day: Optional[int] = None, importer=None) -> Dict[str, float]:
+        """Evaluate clustering quality against ground truth.
+
+        Args:
+            entity_type: "person" or "organization"
+            day: If provided, applies per-day ground truth slicing so only
+                 records with BATCH_DAY <= day are included in the expected pairs.
+            importer: Unused, kept for backward compatibility.
+        """
         evaluator = self.person_evaluator if entity_type == "person" else self.org_evaluator
         if not evaluator:
             return {'precision': 0, 'recall': 0, 'f1': 0, 'explainability': 0, 'orphan_ratio': 1}
-        
-        clusters = {}
-        with self.driver.session(database=self.config.neo4j_database) as session:
-            if entity_type == "person":
-                result = session.run('MATCH (pr:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person) RETURN p.clusterId as cluster_id, collect(pr.id) as record_ids')
-            else:
-                result = session.run('MATCH (o:Organization)-[:BELONGS_TO_ORG_GROUP]->(og:OrganizationGroup) RETURN og.clusterId as cluster_id, collect(o.id) as record_ids')
-            for record in result:
-                clusters[record['cluster_id']] = record['record_ids']
-        
-        if not clusters:
-            return {'precision': 0, 'recall': 0, 'f1': 0, 'explainability': 0, 'orphan_ratio': 1}
-        
-        metrics = evaluator.evaluate_clusters(clusters)
-        total_records = self._get_record_count(entity_type)
-        resolved = self._get_resolved_count(entity_type)
-        orphan_ratio = (total_records - resolved) / max(1, total_records)
-        explainability = (1 - orphan_ratio) * 0.7 + min(1.0, metrics.f1_score) * 0.3
-        return {'precision': metrics.precision, 'recall': metrics.recall, 'f1': metrics.f1_score, 'explainability': explainability, 'orphan_ratio': orphan_ratio}
+
+        # Apply per-day ground truth filter
+        if day is not None:
+            evaluator.set_day_filter(day)
+
+        try:
+            clusters = {}
+            with self.driver.session(database=self.config.neo4j_database) as session:
+                if entity_type == "person":
+                    result = session.run('MATCH (pr:PersonRecord)-[:RECORD_RESOLVED_TO]->(p:Person) RETURN p.clusterId as cluster_id, collect(pr.id) as record_ids')
+                else:
+                    result = session.run('MATCH (o:Organization)-[:BELONGS_TO_ORG_GROUP]->(og:OrganizationGroup) RETURN og.clusterId as cluster_id, collect(o.id) as record_ids')
+                for record in result:
+                    clusters[record['cluster_id']] = record['record_ids']
+
+            if not clusters:
+                return {'precision': 0, 'recall': 0, 'f1': 0, 'explainability': 0, 'orphan_ratio': 1}
+
+            metrics = evaluator.evaluate_clusters(clusters)
+            total_records = self._get_record_count(entity_type)
+            resolved = self._get_resolved_count(entity_type)
+            orphan_ratio = (total_records - resolved) / max(1, total_records)
+            explainability = (1 - orphan_ratio) * 0.7 + min(1.0, metrics.f1_score) * 0.3
+            return {'precision': metrics.precision, 'recall': metrics.recall, 'f1': metrics.f1_score, 'explainability': explainability, 'orphan_ratio': orphan_ratio}
+        finally:
+            # Always reset the day filter to avoid leaking state
+            if day is not None:
+                evaluator.reset_day_filter()
     
     # =========================================================================
     # CROSS-ENTITY ACCURACY
@@ -1136,6 +1456,10 @@ class IntegratedExperimentRunner:
                     traceback.print_exc()
                     self.report.days_skipped += 1
             
+            # Normalized final comparison: perform a final full rebuild to isolate
+            # whether maintenance strategy affects achievable end-state quality
+            self._run_normalized_final_comparison()
+
             self.report.end_time = datetime.now().isoformat()
             self.report.total_duration_sec = time.time() - experiment_start
             self._compute_final_metrics()
@@ -1144,6 +1468,61 @@ class IntegratedExperimentRunner:
         
         return self.report
     
+    def _run_normalized_final_comparison(self):
+        """Perform a final full rebuild and evaluate to isolate end-state quality.
+
+        After the 30-day simulation, this triggers a full rebuild for ALL data
+        (batch_day=None, mode_override='rebuild') and evaluates quality. This
+        isolates the question: does the maintenance strategy during the 30 days
+        affect the final achievable quality?
+
+        If all strategies converge to the same normalized F1, the operational
+        question becomes purely about AUC-F1 (quality during operation) and
+        compute cost.
+        """
+        logging.info(f"\n{'='*60}")
+        logging.info("NORMALIZED FINAL COMPARISON - Full Rebuild")
+        logging.info(f"{'='*60}")
+
+        try:
+            person_path = self.config.person_data_path or self.config.synthetic_data_path
+            org_path = self.config.org_data_path
+
+            # Clear database first — all records are already present from the simulation,
+            # so a rebuild mode would fail with constraint violations when trying to re-import.
+            # Instead, clear and do a fresh initial import of all records.
+            logging.info("  Clearing database for clean rebuild...")
+            with self.driver.session(database=self.config.neo4j_database) as session:
+                session.run("MATCH (n) DETACH DELETE n")
+
+            if self.config.contract_records_data_path or self.config.department_data_path:
+                self.importer.import_extended_data(
+                    person_file=person_path, org_file=org_path,
+                    department_file=self.config.department_data_path,
+                    contract_file=self.config.contract_data_path,
+                    contract_records_file=self.config.contract_records_data_path,
+                    person_dept_file=self.config.person_dept_assignments_path,
+                    batch_day=None, mode_override='initial'
+                )
+            else:
+                self.importer.import_integrated_data(
+                    person_file=person_path, org_file=org_path,
+                    batch_day=None, mode_override='initial'
+                )
+
+            # Evaluate with full ground truth (no day filter — all records present)
+            if self.person_evaluator:
+                quality = self._evaluate_entity_quality("person")
+                self.report.person_normalized_f1 = quality.get('f1', 0)
+                logging.info(f"  Person normalized F1: {self.report.person_normalized_f1:.4f}")
+
+            if self.org_evaluator:
+                quality = self._evaluate_entity_quality("organization")
+                self.report.org_normalized_f1 = quality.get('f1', 0)
+                logging.info(f"  Org normalized F1: {self.report.org_normalized_f1:.4f}")
+        except Exception as e:
+            logging.warning(f"Normalized final comparison failed: {e}")
+
     def _compute_final_metrics(self):
         """Compute summary metrics from daily results."""
         if not self.report.daily_results:
@@ -1159,7 +1538,33 @@ class IntegratedExperimentRunner:
             self.report.org_final_recall = last_day.org_result.resolution_recall
             self.report.org_final_f1 = last_day.org_result.resolution_f1
             self.report.org_clusters = last_day.org_result.total_clusters
-        
+
+        # AUC-F1: mean of daily F1 scores (operational quality metric)
+        person_f1s = [d.person_result.resolution_f1 for d in self.report.daily_results if d.person_result]
+        org_f1s = [d.org_result.resolution_f1 for d in self.report.daily_results if d.org_result]
+        self.report.person_auc_f1 = sum(person_f1s) / len(person_f1s) if person_f1s else 0.0
+        self.report.org_auc_f1 = sum(org_f1s) / len(org_f1s) if org_f1s else 0.0
+
+        # Rebuild marginal gain summary
+        rebuild_days = [d for d in self.report.daily_results if d.is_rebuild]
+        self.report.total_rebuilds = len(rebuild_days)
+        self.report.rebuild_marginal_gains = [
+            {
+                'day': d.day,
+                'person_f1_before': d.person_f1_before_rebuild,
+                'person_f1_after': d.person_f1_after_rebuild,
+                'marginal_gain': d.person_marginal_f1_gain,
+                'duration_sec': d.rebuild_duration_sec,
+                'roi': d.rebuild_roi,
+            }
+            for d in rebuild_days
+        ]
+
+        # Parallel rebuild summary
+        swap_days = [d for d in self.report.daily_results if d.parallel_swap_occurred]
+        self.report.parallel_rebuild_swaps = len(swap_days)
+        self.report.parallel_rebuild_duration_k = self.config.parallel_rebuild_duration if self.config.enable_parallel_rebuild else 0
+
         self.report.total_cross_entity_links = sum(d.cross_entity_links_created for d in self.report.daily_results)
         self.report.cross_entity_accuracy = self._calculate_cross_entity_accuracy()
         self.report.total_import_time_sec = sum(d.total_duration_sec for d in self.report.daily_results)
@@ -1207,12 +1612,18 @@ class IntegratedExperimentRunner:
         print(f"Precision: {self.report.person_final_precision:.4f}")
         print(f"Recall: {self.report.person_final_recall:.4f}")
         print(f"F1: {self.report.person_final_f1:.4f}")
+        print(f"AUC-F1: {self.report.person_auc_f1:.4f}")
+        if self.report.person_normalized_f1 > 0:
+            print(f"Normalized F1 (post-rebuild): {self.report.person_normalized_f1:.4f}")
         print(f"\n--- Organization Entity Resolution ---")
         print(f"Records: {self.report.total_org_records:,}")
         print(f"Clusters: {self.report.org_clusters:,}")
         print(f"Precision: {self.report.org_final_precision:.4f}")
         print(f"Recall: {self.report.org_final_recall:.4f}")
         print(f"F1: {self.report.org_final_f1:.4f}")
+        print(f"AUC-F1: {self.report.org_auc_f1:.4f}")
+        if self.report.org_normalized_f1 > 0:
+            print(f"Normalized F1 (post-rebuild): {self.report.org_normalized_f1:.4f}")
         print(f"\n--- Cross-Entity ---")
         print(f"WORKS_FOR_ORG links: {self.report.total_cross_entity_links:,}")
         print(f"Cross-entity accuracy: {self.report.cross_entity_accuracy:.4f}")
@@ -1221,7 +1632,7 @@ class IntegratedExperimentRunner:
         print(f"Days skipped: {self.report.days_skipped}")
         
         # Print adaptive engine summary if available
-        if self.config.decision_engine_mode == 'adaptive' and self.gim_adapter is not None:
+        if self.config.decision_engine_mode in ('adaptive', 'smart') and self.gim_adapter is not None:
             try:
                 export = self.gim_adapter.get_analysis_export()
                 summary = export.get('summary', {})
@@ -1313,8 +1724,8 @@ def main():
     parser.add_argument('--person-dept-data', default=None,
                         help='Path to person-department assignments CSV')
     # Decision engine mode: rule, gim, or adaptive
-    parser.add_argument('--decision-engine', choices=['rule', 'gim', 'adaptive'], default='rule',
-                        help='Decision engine: rule (threshold), gim (impact), or adaptive (learning)')
+    parser.add_argument('--decision-engine', choices=['rule', 'gim', 'adaptive', 'smart'], default='rule',
+                        help='Decision engine: rule (threshold), gim (impact), adaptive (learning), or smart (Thompson Sampling)')
     parser.add_argument('--seed', type=int, default=None,
                         help='Random seed for reproducibility')
     parser.add_argument('--force-algorithm', choices=['wcc', 'louvain'], default=None,
@@ -1323,6 +1734,10 @@ def main():
                         help='Schedule a full rebuild every N days (overrides engine rebuild decisions)')
     parser.add_argument('--no-rebuilds', action='store_true',
                         help='Suppress engine rebuild requests (log but do not execute)')
+    parser.add_argument('--parallel-rebuild', action='store_true',
+                        help='Enable parallel rebuild simulation (blue-green KG deployment)')
+    parser.add_argument('--rebuild-duration', type=int, default=3,
+                        help='Simulated days per rebuild in parallel mode (K, default: 3)')
     args = parser.parse_args()
     
     experiment_name = args.experiment_name or f"integrated_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
@@ -1357,6 +1772,8 @@ def main():
         force_clustering_algorithm=args.force_algorithm,
         rebuild_every_n_days=args.rebuild_every,
         suppress_engine_rebuilds=args.no_rebuilds,
+        enable_parallel_rebuild=args.parallel_rebuild,
+        parallel_rebuild_duration=args.rebuild_duration,
     )
     runner = IntegratedExperimentRunner(config)
     report = runner.run()

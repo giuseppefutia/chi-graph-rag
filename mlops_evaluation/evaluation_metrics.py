@@ -20,6 +20,7 @@ Usage:
 from dataclasses import dataclass, field
 from typing import Dict, List, Set, Tuple, Any, Optional
 from collections import defaultdict
+import csv
 import json
 import logging
 import time
@@ -132,7 +133,7 @@ class EntityResolutionEvaluator:
     def __init__(self, ground_truth_path: Optional[str] = None):
         """
         Initialize evaluator.
-        
+
         Args:
             ground_truth_path: Path to ground_truth.json from synthetic generator
         """
@@ -140,7 +141,13 @@ class EntityResolutionEvaluator:
         self.ground_truth_clusters = {}
         self.expected_pairs: Set[Tuple[str, str]] = set()
         self.record_to_entity: Dict[str, str] = {}
-        
+
+        # Per-day ground truth slicing support
+        self._full_expected_pairs: Set[Tuple[str, str]] = set()
+        self._full_record_to_entity: Dict[str, str] = {}
+        self._record_batch_days: Dict[str, int] = {}
+        self._current_day_filter: Optional[int] = None
+
         if ground_truth_path:
             self.load_ground_truth(ground_truth_path)
     
@@ -186,12 +193,81 @@ class EntityResolutionEvaluator:
         
         logging.info(f"Loaded ground truth: {len(self.record_to_entity)} records, "
                      f"{len(self.expected_pairs)} expected pairs")
-        
+
+        # Store full pairs for day-filter reset
+        self._full_expected_pairs = set(self.expected_pairs)
+        self._full_record_to_entity = dict(self.record_to_entity)
+
         # Store clusters for later reference
         self.ground_truth_clusters = clusters
     
+    def load_record_batch_days(self, csv_path: str, record_id_col: str = 'RECORD_ID',
+                               batch_day_col: str = 'BATCH_DAY'):
+        """Load BATCH_DAY mapping from a synthetic records CSV.
+
+        This enables per-day ground truth slicing: at each evaluation day t,
+        only records with BATCH_DAY <= t are included in the expected pairs,
+        so early days are not penalized for records that haven't arrived yet.
+
+        Args:
+            csv_path: Path to the synthetic records CSV (person or org).
+            record_id_col: Column name for record IDs (default: RECORD_ID).
+            batch_day_col: Column name for batch day (default: BATCH_DAY).
+        """
+        self._record_batch_days = {}
+        with open(csv_path, encoding='utf-8') as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                rid = row[record_id_col]
+                bd = int(row[batch_day_col])
+                self._record_batch_days[rid] = bd
+        logging.info(f"Loaded batch days for {len(self._record_batch_days)} records from {csv_path}")
+
+    def set_day_filter(self, day: int):
+        """Filter expected pairs to only include records with BATCH_DAY <= day.
+
+        This implements per-day ground truth slicing: entities whose records
+        haven't arrived by day t are excluded, and multi-record entities are
+        evaluated only on the subset of records that have arrived.
+
+        Args:
+            day: The current simulation day. Only records with BATCH_DAY <= day
+                 are included in the ground truth for this evaluation.
+        """
+        if not self._record_batch_days:
+            return  # No batch day info loaded — use full ground truth
+
+        self._current_day_filter = day
+        arrived_records = {rid for rid, bd in self._record_batch_days.items() if bd <= day}
+
+        # Rebuild expected pairs and record_to_entity using only arrived records
+        self.expected_pairs = set()
+        self.record_to_entity = {}
+
+        for entity_id, record_ids in self.ground_truth_clusters.items():
+            arrived_for_entity = [rid for rid in record_ids if rid in arrived_records]
+            if not arrived_for_entity:
+                continue
+            for rid in arrived_for_entity:
+                self.record_to_entity[rid] = entity_id
+            # Generate pairs only among arrived records
+            for i, r1 in enumerate(arrived_for_entity):
+                for r2 in arrived_for_entity[i + 1:]:
+                    pair = tuple(sorted([r1, r2]))
+                    self.expected_pairs.add(pair)
+
+        logging.debug(f"Day {day} filter: {len(arrived_records)} arrived records, "
+                      f"{len(self.expected_pairs)} expected pairs "
+                      f"(full: {len(self._full_expected_pairs)})")
+
+    def reset_day_filter(self):
+        """Restore full expected pairs (undo set_day_filter)."""
+        self.expected_pairs = set(self._full_expected_pairs)
+        self.record_to_entity = dict(self._full_record_to_entity)
+        self._current_day_filter = None
+
     def evaluate_clusters(
-        self, 
+        self,
         predicted_clusters: Dict[str, List[str]]
     ) -> ClusteringMetrics:
         """
