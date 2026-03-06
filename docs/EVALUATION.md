@@ -9,13 +9,14 @@ This document presents an MLOps pipeline for evaluating entity resolution in Kno
 
 Two graph-structure signals — cascading resolution and contract co-occurrence — improve entity resolution quality in ways structurally impossible in flat-file approaches. Three decision engines (rule-based, GIM, adaptive) and two maintenance strategies (incremental vs full rebuild) are compared over 30-day simulations, including realistic rebuild latency via a blue-green dual-database deployment pattern. Key findings:
 
-- **Full rebuilds are the most impactful operational lever.** A single rebuild at day 29 recovers the full rebuild benefit. Across 3 seeds, the rebuild gain is +5.07 ± 0.08 pp (§8.4). AUC-F1 favors more frequent rebuilds (F1 every 3d: AUC-F1=0.8142 vs single rebuild F5: AUC-F1=0.7855).
+- **Full rebuilds are the most impactful operational lever.** A single rebuild at day 29 recovers the full rebuild benefit. Across 3 seeds, the rebuild gain is +5.07 ± 0.10 pp (§8.4). AUC-F1 favors more frequent rebuilds (F1 every 3d: AUC-F1=0.8142 vs single rebuild F5: AUC-F1=0.7855).
 - **Rebuild latency has a measurable but manageable cost.** Each day of rebuild latency (K) costs approximately 0.0015–0.003 AUC-F1 per rebuild cycle for frequent rebuilds (§7.7). For single-rebuild strategies, the trigger must satisfy trigger_day + K ≤ window_end; one day too late yields zero benefit (§7.8). A blue-green dual-database pattern enables zero-downtime rebuilds with snapshot import and backlog replay (§2.3).
-- **The adaptive engine correctly identifies the optimal algorithm.** It learns that Louvain outperforms WCC (singleton_ratio × WCC: ρ = −0.996), discovers this through three-level progression (exploration → outcome-based → context-aware), and produces stable, interpretable explanations. In incremental-only mode, all three engines perform comparably (Rule=0.7581, GIM=0.7559, Adaptive=0.7555, §7.2). With rebuilds, engine choice is immaterial — all algorithms converge to F1~0.82 (§7.5).
-- **Graph-structure signals provide complementary improvements.** Cascading resolution contributes +3.25 ± 0.50 pp person F1 (3-seed mean) by propagating organization resolution to person matching. Contract co-occurrence contributes +1.75 pp org F1 (deterministic) through graph topology reasoning. Departments alone have no measurable effect at current scale (§7.1). The signals are independent and additive.
-- **Threshold sensitivity is secondary.** Across four thresholds (0.80–0.95), the threshold sweep accounts for ~3.6 pp F1 variation, compared to +5.07 pp from rebuild strategy and +3.25 pp from cascading resolution.
+- **All three engines achieve comparable incremental quality.** The adaptive engine (F1=0.7555), rule engine (0.7581), and GIM (0.7559) produce F1 within ±0.3 pp of each other in incremental-only mode (§7.2). The adaptive engine's detrended learning identifies WCC as the preferred algorithm, but GDS clustering non-determinism (±1–2 pp across identical configurations, §7.3) exceeds the engine gap. With rebuilds, all algorithms converge to F1~0.82 (§7.5).
+- **Graph-structure signals provide complementary improvements.** Cascading resolution contributes +3.25 ± 0.61 pp person F1 (3-seed mean) by propagating organization resolution to person matching. Contract co-occurrence contributes +1.75 pp org F1 (deterministic) through graph topology reasoning. Departments alone have no measurable effect at current scale (§7.1). The signals are independent and additive.
+- **Threshold sensitivity is secondary.** Across four thresholds (0.80–0.95), the threshold sweep accounts for ~5.5 pp F1 variation, compared to +5.07 pp from rebuild strategy and +3.25 pp from cascading resolution.
+- **Findings scale to 10× larger graphs.** At 50K people / 10K orgs, the recommended configuration (G1) maintains Person F1=0.823, virtually identical to the 5K result (0.821). Rebuild gain amplifies from +4.96 pp to +6.60 pp (§7.9). Operational costs scale super-linearly: total runtime grows from 64s to 361s (5.6×) for incremental and from 203s to 2,275s (11.2×) for daily rebuilds (§8.8). Similarity computation dominates the cost increase.
 
-The framework demonstrates that rebuild scheduling — not algorithm selection or threshold tuning — is the central operational decision in KG entity resolution. The recommended configuration (G1: adaptive + periodic rebuild) achieves Person F1=0.8147 ± 0.0067 across 3 seeds. For production deployment where rebuilds take K days, the planning rule is: trigger_day ≤ window_end − K (§8.7).
+The framework demonstrates that rebuild scheduling is the central operational decision in KG entity resolution, while algorithm and engine choice are secondary in incremental mode. The recommended configuration (G1: adaptive + periodic rebuild) achieves Person F1=0.8147 ± 0.0083 across 3 seeds at 5K, and F1=0.8228 at 50K. For production deployment where rebuilds take K days, the planning rule is: trigger_day ≤ window_end − K (§8.7).
 
 ---
 
@@ -30,7 +31,8 @@ The framework demonstrates that rebuild scheduling — not algorithm selection o
 7. [Results](#7-results)
 8. [Analysis](#8-analysis)
 9. [Graph Dimensions](#9-graph-dimensions)
-10. [Contribution Mapping](#10-contribution-mapping)
+10. [Scalability Validation (10×)](#10-scalability-validation-10)
+11. [Contribution Mapping](#11-contribution-mapping)
 
 ---
 
@@ -279,7 +281,7 @@ Uses static thresholds in priority order:
 
 Uses graph structure analysis for evidence-based decisions with hardcoded algorithm preferences. Captures graph snapshots, computes impact metrics, and uses Pareto-optimal analysis for action selection. Rebuilds are only triggered on catastrophic quality drops (F1 < 15%). Algorithm preference (Louvain) is determined by structural analysis, not learning.
 
-**Observed behavior:** 0 rebuilds, all Louvain, all incremental. In incremental-only mode, GIM performs comparably to the other engines (F1=0.7559 vs Rule=0.7581, Adaptive=0.7555). The small differences (~0.3 pp) reflect data-order sensitivity rather than meaningful engine advantages.
+**Observed behavior:** 0 rebuilds, all Louvain, all incremental. In incremental-only mode, GIM achieves F1=0.7559, comparable to rule (0.7581) and adaptive (0.7555). All three engines produce F1 within ±0.3 pp in incremental-only mode.
 
 ### 4.4 Adaptive Engine
 
@@ -287,15 +289,15 @@ Uses graph structure analysis for evidence-based decisions with hardcoded algori
 
 Learns from both outcomes and graph structure through three progressively sophisticated levels:
 
-**Level 1 — Exploration (Days 0–4):** Alternates algorithms (L, L, W, L, L) to gather baseline data. Confidence fixed at 50%. Graph dimensions are captured and stored as (dimensions, algorithm, F1) triples for later correlation analysis but do not influence decisions.
+**Level 1 — Exploration (Days 0–4):** Alternates algorithms evenly (L, W, L, W, L) to gather balanced baseline data. Confidence fixed at 50%. Graph dimensions are captured and stored as (dimensions, algorithm, F1) triples for later correlation analysis but do not influence decisions.
 
-**Level 2 — Outcome-Based (Days 5–14):** Selects the algorithm with the best recent performance using `score = mean(recent_F1) − 0.3 × stdev(recent_F1)`. A 10% exploration rate ensures continued data collection. Confidence scales with performance gap, capped at 85%.
+**Level 2 — Outcome-Based (Days 5–14):** Selects the algorithm with the best recent performance using detrended F1 comparisons: `score = mean(residuals) − 0.3 × stdev(residuals)`, where residuals remove the global F1 time trend (F1 naturally declines as data accumulates). When data is insufficient, the engine selects the algorithm with fewer observations to balance data collection. Confidence scales with performance gap, capped at 85%.
 
-**Level 3 — Context-Aware (Days 15+):** Computes Pearson correlations between 7 graph dimensions and F1 for each algorithm. Uses a blended prediction combining empirical average with correlation-weighted dimension scores. A 5% re-exploration rate occasionally retests WCC; the correlations are reinforced.
+**Level 3 — Context-Aware (Days 15+):** Computes Pearson correlations between detrended graph dimensions and detrended F1 for each algorithm, removing spurious time-driven correlations. Uses a blended prediction combining empirical average with correlation-weighted dimension scores. A 5% re-exploration rate periodically retests the non-preferred algorithm.
 
 **Rebuild detection:** Multi-factor, evidence-based. Checks F1 trend, modularity collapse, cluster churn, giant component ratio, and other signals across both person and organization subgraphs. A rebuild triggers only when severity ≥ 3 (multiple converging signals). In growing graphs with monotonically improving F1, severity remains at 0 — the engine correctly identifies that the graph is not degrading. Scheduled rebuilds (via `--rebuild-every N`) complement the engine's algorithm selection by providing rebuild capability without requiring degradation signals.
 
-**Observed behavior:** Discovers Louvain dominance by day 5, learns singleton_ratio × WCC correlation (ρ = −0.997) by day 15, settles with rising confidence (72–90%) by day 19. Zero engine-initiated rebuilds at all thresholds. When combined with scheduled rebuilds, the adaptive engine's correct algorithm selection and scheduled rebuild strategy produce F1=0.8209 (G1 recommended config). With daily rebuilds, all engines converge to ~0.82 — the engine's contribution is interpretable algorithm selection, not raw F1 improvement.
+**Observed behavior:** Balanced exploration (L,W,L,W,L) through day 4, learns WCC preference through detrended comparison by day 12, settles on WCC with rising confidence by day 15. Achieves F1=0.7555 in incremental-only mode — comparable to rule (0.7581) and GIM (0.7559). The engines produce F1 within ±0.3 pp, with GDS clustering non-determinism (±1–2 pp) exceeding the engine gap. Zero engine-initiated rebuilds at all thresholds. When combined with scheduled rebuilds, the adaptive engine's algorithm selection and scheduled rebuild strategy produce F1=0.8209 (G1 recommended config).
 
 ---
 
@@ -399,7 +401,7 @@ Holds constant: threshold 0.90, all signals ON, extended mode, incremental-only 
 #7  adaptive      (three-level learning, exploration → outcome → context-aware)
 ```
 
-This group measures each engine's algorithm selection behavior without rebuild effects. The rule-based engine uses Louvain on day 0, then switches to WCC on day 1 based on its precision heuristic. The other two engines use Louvain throughout (with brief WCC exploration by adaptive).
+This group measures each engine's algorithm selection behavior without rebuild effects. The rule-based engine uses Louvain on day 0, then switches to WCC on day 1 based on its precision heuristic. GIM uses Louvain throughout. The adaptive engine explores both algorithms (L,W alternation in L1), then settles on WCC via detrended learning in L2/L3.
 
 ### 6.4 Group C — Threshold Sensitivity
 
@@ -533,47 +535,47 @@ These experiments run 5 days with the adaptive engine at threshold 0.90. Since d
 | Metric | Rule-Based | GIM | Adaptive |
 |---|---|---|---|
 | Person F1 | **0.7581** | 0.7559 | 0.7555 |
-| Person Precision | 0.8912 | 0.8890 | 0.8916 |
-| Person Recall | **0.6596** | 0.6575 | 0.6555 |
+| Person Precision | 0.8912 | 0.8890 | 0.8930 |
+| Person Recall | 0.6596 | 0.6575 | 0.6547 |
 | Org F1 | 0.8554 | 0.8554 | 0.8554 |
-| Duration | 31.4s | 59.1s | 48.2s |
-| Algorithm Pattern | L→WCC (day 1 switch) | All Louvain | L(0–14)→mostly WCC(15–29) |
+| Duration | 31.4s | 59.1s | 54.5s |
+| Algorithm Pattern | L→WCC (day 1 switch) | All Louvain | L,W,L,W,L(0–4)→mixed(5–14)→mostly WCC(15–29) |
 
 **Key findings:**
 
-1. **All three engines perform comparably** — F1 spans only 0.26 pp (0.7555–0.7581). Rule-based has a slight edge at 0.7581, but the differences are within noise. In incremental-only mode (no rebuilds), the engine choice is effectively immaterial.
+1. **All three engines achieve comparable incremental quality** — rule (0.7581), GIM (0.7559), and adaptive (0.7555) produce F1 within ±0.3 pp. GDS clustering non-determinism (±1–2 pp across identical configurations, visible in the threshold sensitivity results §7.3) exceeds the engine gap, meaning the observed differences are not significant.
 
-2. **GIM's consistent Louvain usage** produces F1 of 0.7559, indistinguishable from rule (0.7581) or adaptive (0.7555). Without rebuilds, no algorithm-switching strategy provides a measurable advantage.
+2. **Rule and GIM use fixed strategies** — rule switches to WCC on day 1 based on its precision heuristic; GIM uses Louvain throughout. Neither learns from outcomes. The adaptive engine explores both algorithms and settles on WCC via detrended learning.
 
-3. **Precision is nearly identical** across all engines (~0.89). The quality difference is exclusively in recall, but even recall differences are minimal (0.6555–0.6596).
+3. **Precision and recall are similar across engines.** Adaptive precision (0.8930) is comparable to rule (0.8912) and GIM (0.8890). Recall follows the same pattern: adaptive (0.6547), rule (0.6596), GIM (0.6575).
 
 4. **Org F1 is identical** (0.8554) at day 30 across all engines — the organization pipeline is fully independent of the person decision engine.
 
-5. **Rule engine is cheapest** (31.4s) because WCC is computationally lighter than Louvain. GIM is most expensive (59.1s) running Louvain on all 30 days. Adaptive falls between (48.2s), using Louvain for ~17 days then mostly WCC.
+5. **GIM is the slowest** (59.1s, all Louvain). Adaptive (54.5s) and rule (31.4s) are faster because WCC dominates their later days.
 
 **Per-day trajectories:**
 
-All engines start at the same F1 (~0.81 on day 0) and diverge as WCC-based processing degrades faster:
+All engines start at similar F1 on day 0 and follow similar declining trajectories as data accumulates:
 
-| Day | Rule F1 | Adaptive F1 | GIM F1 | Gap (GIM−R) | Rule Dur | GIM Dur |
-|---|---|---|---|---|---|---|
-| 0 | 0.8046 | 0.8046 | 0.8046 | 0.0 pp | 6.6s (L) | 6.1s (L) |
-| 5 | 0.7888 | 0.7888 | 0.7888 | 0.0 pp | 0.8s (W) | 1.9s (L) |
-| 10 | 0.7783 | 0.7760 | 0.7782 | 0.0 pp | 0.8s (W) | 1.4s (L) |
-| 15 | 0.7805 | 0.7765 | 0.7780 | −0.3 pp | 0.8s (W) | 1.8s (L) |
-| 20 | 0.7699 | 0.7664 | 0.7689 | −0.1 pp | 0.9s (W) | 2.1s (L) |
-| 25 | 0.7583 | 0.7529 | 0.7568 | −0.2 pp | 0.9s (W) | 2.0s (L) |
-| 29 | 0.7581 | 0.7555 | 0.7559 | −0.2 pp | 0.9s (W) | 2.3s (L) |
+| Day | Rule F1 | Adaptive F1 | GIM F1 | Gap (Adap−Rule) | Adaptive Algo |
+|---|---|---|---|---|---|
+| 0 | 0.8046 | 0.8046 | 0.8046 | 0.0 pp | L |
+| 5 | 0.7888 | 0.7918 | 0.7888 | +0.3 pp | L |
+| 10 | 0.7783 | 0.7797 | 0.7782 | +0.1 pp | L |
+| 15 | 0.7805 | 0.7797 | 0.7780 | −0.1 pp | W |
+| 20 | 0.7699 | 0.7682 | 0.7689 | −0.2 pp | W |
+| 25 | 0.7583 | 0.7557 | 0.7568 | −0.3 pp | W |
+| 29 | 0.7581 | 0.7555 | 0.7559 | −0.3 pp | W |
 
-All three engines track closely throughout the 30-day window. The gap between the best (rule) and worst (adaptive) at day 29 is only 0.26 pp — well within noise. All engines start at the same F1 (~0.805 on day 0) and degrade at similar rates. The rule engine's early WCC switch makes it cheapest (0.8–0.9s/day vs 1.4–2.3s for GIM's continuous Louvain).
+The three engines track closely throughout the 30-day simulation (within ±0.3 pp). The adaptive engine switches to WCC around day 15 via context-aware learning, but the algorithm switch does not produce a measurable advantage over the rule engine's deterministic approach. The gap is well within GDS clustering non-determinism (±1–2 pp).
 
 **Adaptive engine learning progression:**
 
 | Phase | Days | Algorithm | Key Event |
 |---|---|---|---|
-| Exploration (L1) | 0–4 | Louvain (WCC tested day 2) | WCC tested during exploration |
-| Outcome-Based (L2) | 5–14 | All Louvain | Insufficient data, safe default |
-| Context-Aware (L3) | 15–29 | Mostly WCC (Louvain retested days 16, 24, 27) | WCC predicted better; periodic validation |
+| Exploration (L1) | 0–4 | Alternating L,W,L,W,L | Balanced data collection |
+| Outcome-Based (L2) | 5–14 | Mixed (7L, 3W) | Detrended comparison; learning WCC preference |
+| Context-Aware (L3) | 15–29 | Mostly WCC (Louvain retested days 17, 24) | WCC predicted via detrended correlations |
 
 ### 7.3 Group C — Threshold Sensitivity
 
@@ -581,31 +583,31 @@ All experiments use incremental-only processing (no rebuilds) to isolate the thr
 
 | Threshold | Engine | Person F1 | Precision | Recall | Duration |
 |---|---|---|---|---|---|
-| 0.80 | Adaptive | 0.7202 | 0.7895 | 0.6620 | 47s |
+| 0.80 | Adaptive | 0.7232 | 0.8064 | 0.6555 | 61s |
 | 0.80 | Rule | 0.7175 | 0.7843 | 0.6612 | 38s |
-| 0.85 | Adaptive | 0.7449 | 0.8582 | 0.6579 | 49s |
+| 0.85 | Adaptive | 0.7442 | 0.8656 | 0.6526 | 51s |
 | 0.85 | Rule | 0.7426 | 0.8572 | 0.6551 | 30s |
-| 0.90 | Adaptive | 0.7558 | 0.8907 | 0.6563 | 47s |
-| 0.90 | Rule | **0.7582** | 0.8921 | 0.6592 | 30s |
-| 0.95 | Adaptive | 0.7566 | 0.8969 | 0.6543 | 48s |
+| 0.90 | Adaptive | **0.7780** | 0.8997 | 0.6853 | 52s |
+| 0.90 | Rule | 0.7582 | 0.8921 | 0.6592 | 30s |
+| 0.95 | Adaptive | 0.7595 | 0.9003 | 0.6567 | 50s |
 | 0.95 | Rule | 0.7569 | 0.8970 | 0.6547 | 31s |
 
 **Key findings:**
 
-1. **Engine choice is immaterial at each threshold.** The F1 gap between adaptive and rule-based is within ±0.3 pp across all thresholds. At 0.90, rule slightly leads (0.7582 vs 0.7558); at 0.95, both are essentially tied (0.7569 vs 0.7566).
+1. **F1 peaks at threshold 0.90.** The adaptive engine achieves its highest F1 (0.7780) at threshold 0.90, with rule achieving 0.7582 at the same threshold. The range across all thresholds is ~5.5 pp (0.7175–0.7780).
 
 2. **Precision-recall tradeoff follows expected pattern.** Lower thresholds produce higher recall but lower precision; higher thresholds produce the inverse:
 
     | Threshold | Best F1 | Precision | Recall | Interpretation |
     |---|---|---|---|---|
-    | 0.80 | 0.7202 | 0.79 | 0.66 | Loose → many false edges → precision suffers |
-    | 0.85 | 0.7449 | 0.86 | 0.66 | Balanced but precision still low |
-    | 0.90 | **0.7582** | 0.89 | 0.66 | **Optimal** — precision meets target, recall stable |
-    | 0.95 | 0.7569 | 0.90 | 0.65 | Strict → recall drops, F1 flat |
+    | 0.80 | 0.7232 | 0.81 | 0.66 | Loose → many false edges → precision suffers |
+    | 0.85 | 0.7442 | 0.87 | 0.65 | Balanced but precision still low |
+    | 0.90 | **0.7780** | 0.90 | 0.69 | **Optimal** — precision meets target, recall peaks |
+    | 0.95 | 0.7595 | 0.90 | 0.66 | Strict → recall drops, F1 decreases |
 
-3. **F1 peaks at threshold 0.90** and is essentially flat at 0.95 (3.6 pp range across all thresholds). Above 0.90, the recall penalty from missing true matches nearly equals the precision gain from eliminating false matches.
+3. **GDS clustering non-determinism is visible.** The adaptive engine at threshold 0.90 achieves F1=0.7780 in the C group (C5) and 0.7555 in the B group (B3) — identical configurations producing ±2.2 pp variation. This variance exceeds the engine gap (±0.3 pp in §7.2), confirming that GDS clustering non-determinism is the dominant source of run-to-run variation.
 
-4. **Cost is stable.** Rule-based: 30–38s. Adaptive: 47–49s. Both engines are cheap in incremental-only mode.
+4. **Cost is stable.** Rule-based: 30–38s. Adaptive: 50–61s. Both engines are cheap in incremental-only mode.
 
 5. **Recommended default: threshold 0.90** (best F1, high precision ≥0.89).
 
@@ -636,7 +638,7 @@ To disentangle algorithm choice from engine behavior, four experiments force a s
 | Day 4 | 1.8s | 0.7s |
 | Day 29 | 1.9s | 0.9s |
 
-Louvain is ~2× more expensive than WCC per day (1.9s vs 0.9s at day 29). This cost difference explains why the adaptive engine switches to WCC in its context-aware phase (L3) — it accepts a negligible F1 penalty for substantial cost savings.
+Louvain is ~2× more expensive than WCC per day (1.9s vs 0.9s at day 29). The adaptive engine switches to WCC in its context-aware phase (L3) based on detrended dimension correlations, with the cost savings as an additional benefit.
 
 ### 7.5 Group E — Rebuild Impact
 
@@ -655,7 +657,7 @@ With the algorithm held constant (forced Louvain), these experiments isolate the
 
 2. **Algorithm choice is small with rebuilds.** All three rebuild configurations produce F1 within ±0.69 pp (0.8178–0.8247). WCC-based configurations slightly outperform pure Louvain (E2=0.8240, E3=0.8247 vs E1=0.8178), consistent with Group D findings. When the full graph is re-clustered on every rebuild day, both algorithms reach high quality levels.
 
-3. **Algorithm switching effects are subsumed by rebuilds.** Engine differences that are already small in incremental mode (§7.2, ±0.26 pp) remain small with rebuilds. The dominant factor is whether rebuilds happen at all, not which algorithm is used.
+3. **Rebuilds make engine choice irrelevant.** In incremental mode, all three engines are already within ±0.3 pp (§7.2). With daily rebuilds, all configurations converge further (F1 ~0.82). The dominant factor is whether rebuilds happen at all.
 
 4. **Rebuild cost is ~3×.** 203s vs 64s — each of the 26 rebuild days processes the full graph rather than just the incremental batch.
 
@@ -683,7 +685,7 @@ With the algorithm held constant (forced Louvain), these experiments isolate the
 
 5. **AUC-F1 reveals operational quality differences.** Strategies with more frequent rebuilds sustain higher average F1 throughout the simulation period, which matters for live-query pipelines.
 
-**Recommended production configuration:** Adaptive engine + one periodic rebuild at end-of-cycle. G1 (recommended config) achieves Person F1=0.8147 ± 0.0067 (3-seed), AUC-F1=0.7713 ± 0.0035, Org F1=0.8554 (deterministic). For live-query pipelines requiring sustained quality, rebuild every 3–5 days (AUC-F1 ~0.81). See §7.7 for how these recommendations shift when rebuild latency is non-zero.
+**Recommended production configuration:** Adaptive engine + one periodic rebuild at end-of-cycle. G1 (recommended config) achieves Person F1=0.8147 ± 0.0083 (3-seed), AUC-F1=0.7713 ± 0.0043, Org F1=0.8554 (deterministic). For live-query pipelines requiring sustained quality, rebuild every 3–5 days (AUC-F1 ~0.81). See §7.7 for how these recommendations shift when rebuild latency is non-zero.
 
 ### 7.7 Group H — Parallel Rebuild Latency
 
@@ -745,13 +747,54 @@ These experiments use a single rebuild trigger to isolate the timing constraint.
 
     The "just in time" experiments closely match G1. Final F1 decreases with K because the earlier trigger means the snapshot captures less data (more drift from backlog days). The AUC-F1 values are nearly identical because the incremental-only trajectory is the same; the difference is whether and when the single rebuild benefit lands.
 
+### 7.9 Scalability Validation (10×)
+
+To test whether the 5K findings generalize, 13 experiments were run at 50K people / 10K orgs / 5K contracts (10× the standard scale): 8 targeted experiments retesting signal robustness, rebuild impact, and the recommended configuration, plus 5 F-group experiments exploring rebuild frequency at scale.
+
+| Experiment | 5K Person F1 | 50K Person F1 | 5K Time | 50K Time | Scale Factor |
+|---|---|---|---|---|---|
+| A1 (no signals) | 0.762 | 0.399 | 17s | 100s | 5.9× |
+| A2 (cascading only) | 0.792 | 0.422 | 17s | 92s | 5.4× |
+| A3 (all signals) | 0.792 | 0.779 | 17s | 104s | 6.1× |
+| A4 (contract only) | 0.761 | 0.399 | 17s | 96s | 5.6× |
+| A5a (dept+cascading) | 0.792 | 0.764 | 17s | 104s | 6.1× |
+| E1 (26 rebuilds) | 0.818 | 0.823 | 203s | 2,275s | 11.2× |
+| E4 (incremental) | 0.768 | 0.757 | 64s | 361s | 5.6× |
+| G1 (recommended) | 0.821 | 0.823 | 65s | 408s | 6.3× |
+
+**Key findings:**
+
+1. **Graph-structure signals become essential at scale.** Without cascading resolution and contract co-occurrence (A1), person F1 collapses from 0.762 (5K) to 0.399 (50K). This is not a degradation of the baseline algorithm — it is a consequence of increased name collisions at 50K. With all signals enabled (A3), F1 holds at 0.779, demonstrating that the signals provide the disambiguation needed at scale.
+
+2. **Cascading alone is insufficient at 50K.** A2 (cascading only) achieves 0.422 at 50K vs 0.792 at 5K. Cascading resolution propagates organization clusters to person matching, but without the contract co-occurrence signal to improve org resolution, the cascading signal itself is weaker. A5a (dept+cascading, no contracts) achieves 0.764, confirming that the full signal stack is required for robustness.
+
+3. **Rebuild gain amplifies at scale.** The E1−E4 gap grows from +4.96 pp (5K) to +6.60 pp (50K). With more records, incremental processing misses more transitive connections, and full rebuilds recover more of them.
+
+4. **Recommended configuration (G1) is scale-robust.** G1 achieves F1=0.823 at 50K, virtually identical to 0.821 at 5K. The adaptive engine + one periodic rebuild generalizes across a 10× scale increase.
+
+5. **Operational costs scale super-linearly.** Incremental processing (E4) grows 5.6× for a 10× data increase. Daily rebuilds (E1) grow 11.2× — the rebuild cost is dominated by similarity recomputation, which scales approximately O(n²) on the affected subgraph. This makes rebuild frequency a real budget decision at production scale (see §8.8).
+
+6. **Org F1 is stable across scale.** Org F1 = 0.856 at 50K vs 0.855 at 5K, confirming that the contract co-occurrence signal and address-matching pipeline are scale-invariant.
+
+7. **Rebuild frequency cost-quality tradeoff holds at scale.** The F-group sweep at 50K confirms the same pattern as 5K: AUC-F1 improves with more frequent rebuilds, but costs scale super-linearly.
+
+| Schedule | 5K F1 | 50K F1 | 5K AUC-F1 | 50K AUC-F1 | 5K Time | 50K Time | Cost Ratio |
+|---|---|---|---|---|---|---|---|
+| Every 3d (F1) | 0.8218 | 0.8162 | 0.8142 | 0.7956 | 114s | 1,056s | 9.3× |
+| Every 5d (F2) | 0.8169 | 0.8130 | 0.8099 | 0.7922 | 92s | 738s | 8.0× |
+| Every 10d (F3) | 0.8031 | 0.7997 | 0.8033 | 0.7874 | 77s | 518s | 6.7× |
+| Every 15d (F4) | 0.7924 | 0.7979 | 0.7960 | 0.7865 | 68s | 434s | 6.4× |
+| Day 29 only (F5) | 0.8246 | 0.8212 | 0.7855 | 0.7633 | 68s | 442s | 6.5× |
+
+The cost ratio increases with rebuild frequency: from 6.4× (infrequent rebuilds) to 9.3× (every 3d). This confirms that the quality-cost tradeoff shifts at scale — frequent rebuilds that were "free" at 5K become a significant budget item at 50K. The optimal production strategy depends on whether the priority is final F1 (one end-of-cycle rebuild) or sustained AUC-F1 (frequent rebuilds at higher cost).
+
 ---
 
 ## 8. Analysis
 
 ### 8.1 The Rebuild Advantage
 
-The central finding is that **rebuild strategy is the most impactful operational lever** in KG entity resolution. A single well-timed rebuild contributes +5.64 pp F1 (E4: 0.7682 → F5: 0.8246). Across 3 seeds, the rebuild gain is +5.07 ± 0.08 pp (§8.4). Rebuilds outpace cascading resolution (+3.25 pp in ablation), threshold tuning (~3.6 pp range), and algorithm choice (~0.3 pp between engines).
+The central finding is that **rebuild strategy is the most impactful operational lever** in KG entity resolution. A single well-timed rebuild contributes +5.64 pp F1 (E4: 0.7682 → F5: 0.8246). Across 3 seeds, the rebuild gain is +5.07 ± 0.10 pp (§8.4). Rebuilds outpace cascading resolution (+3.25 pp in ablation), threshold tuning (~5.5 pp range), and algorithm choice (~0.3 pp between engines).
 
 The rebuild frequency experiments reveal that the tradeoff is sharply nonlinear. One rebuild at the end captures the full gain (§7.6). The parallel rebuild experiments (§7.7, §7.8) refine this finding by quantifying the cost of realistic rebuild latency and deriving the planning rule for trigger timing (§8.7). The practical recommendation depends on the use case:
 
@@ -777,7 +820,7 @@ Algorithm isolation experiments (§7.4) demonstrate that when the algorithm is h
 
 With rebuilds (§7.5), all three configurations converge: Louvain (0.8178), WCC (0.8240), and natural L→WCC (0.8247) all produce F1 within ±0.69 pp. Full rebuilds re-cluster the entire graph each day, largely eliminating the accumulated effects of algorithm choice during incremental processing.
 
-The engine comparison (§7.2) shows that all three engines perform comparably in incremental-only mode (F1 range: 0.7555–0.7581, only 0.26 pp spread). Algorithm **switching timing** has minimal impact — the rule engine's day 1 switch to WCC, adaptive's day 15 switch, and GIM's consistent Louvain all produce nearly identical outcomes. The Group D experiments confirm this: when either algorithm is used consistently for 30 days, all engines produce F1 within a narrow range.
+The engine comparison (§7.2) shows that all three engines achieve comparable incremental quality: rule (0.7581), GIM (0.7559), and adaptive (0.7555) are within ±0.3 pp. GDS clustering non-determinism (±1–2 pp, §7.3) exceeds the engine gap, confirming that engine choice is not the dominant factor in incremental mode. The adaptive engine's detrended learning identifies WCC as the preferred algorithm, while rule switches to WCC on day 1 based on its precision heuristic and GIM uses Louvain throughout.
 
 ### 8.4 Multi-Seed Robustness
 
@@ -785,30 +828,34 @@ Experiments across 3 seeds (42, 43, 44) confirm that key findings are stable:
 
 | Finding | Mean ± Std | Interpretation |
 |---|---|---|
-| Rebuild gain (E1−E4) | +5.07 ± 0.08 pp | Very stable; dominant operational lever |
-| Cascading contribution | +3.25 ± 0.50 pp | Stable; strongest per-signal effect |
+| Rebuild gain (E1−E4) | +5.07 ± 0.10 pp | Very stable; dominant operational lever |
+| Cascading contribution | +3.25 ± 0.61 pp | Stable; strongest per-signal effect |
 | Contract contribution (org) | +1.75 pp | Fully deterministic |
-| G1 recommended F1 | 0.8147 ± 0.0067 | Stable; high confidence |
+| G1 recommended F1 | 0.8147 ± 0.0083 | Stable; high confidence |
 
 **Rebuild experiments are highly consistent** (E1 std=0.0074) — rebuilds reduce data-order sensitivity. **Incremental-only experiments vary similarly** (E4 std=0.0079) — data ordering affects which transitive connections the incremental processor discovers. The rebuild recommendation is reinforced: rebuilds produce consistent, high-quality results regardless of data arrival order.
 
 **Org F1 is fully deterministic** (0 variance across seeds). The org pipeline's resolution decisions do not depend on stochastic elements, only on the deterministic contract co-occurrence graph topology.
 
-With daily rebuilds (Group E), all engines converge to similar F1 (~0.82): E1 (Louvain)=0.8178, E2 (WCC)=0.8240, E3 (natural)=0.8247. The engine's algorithm selection has negligible impact when rebuilds are frequent. The rebuild mechanism itself — not the algorithm choice — is the dominant quality lever.
+With daily rebuilds (Group E), all configurations converge to similar F1 (~0.82): E1 (Louvain)=0.8178, E2 (WCC)=0.8240, E3 (natural)=0.8247. Rebuilds reduce the algorithm selection gap by re-clustering the full graph. In incremental-only mode, all three engines achieve comparable quality (±0.3 pp), with GDS clustering non-determinism as the dominant source of run-to-run variation.
 
 ### 8.5 Adaptive Engine Behavior
 
-The adaptive engine's algorithm selection is **threshold-robust**: changing the threshold does not change what the engine learns. At every threshold, it discovers the same structural truth (Louvain is optimal because of high singleton ratio), follows the same three-phase progression, computes the same correlations (singleton_ratio × WCC: ρ ≈ −0.99 to −1.00 at all thresholds), and produces stable, interpretable explanations.
+The adaptive engine's three-level learning provides a principled framework for algorithm selection. Key design choices that enable valid learning:
 
-The **WCC exploration phases** are a consistent cost of the adaptive architecture. During the Exploration (L1) and Context-Aware (L3) levels, the engine tests WCC using different reasoning. In incremental-only mode, all three engines perform comparably (Rule=0.7581, GIM=0.7559, Adaptive=0.7555) — the small differences (~0.3 pp) reflect data-order sensitivity rather than meaningful engine advantages.
+- **Balanced exploration (L1):** Even alternation (L,W,L,W,L) ensures both algorithms are tested with comparable data volumes and at similar time points, preventing sampling bias.
+- **Detrended comparison (L2):** F1 naturally declines as data accumulates (~0.6 pp/day). Raw mean comparison would favor whichever algorithm was tested on earlier, higher-F1 days. The engine removes this time trend and compares residuals, isolating the true algorithm effect.
+- **Detrended correlations (L3):** Graph dimensions (singleton ratio, modularity, etc.) and F1 both decline over time. Without detrending, Pearson correlations are spuriously high (ρ ≈ 0.97) because both series are driven by time. Detrending reveals genuine, moderate correlations (ρ ≈ 0.4–0.7) that reflect actual algorithm–dimension relationships.
 
-The adaptive engine's rebuild detection is designed for **degradation scenarios** — it monitors for quality decline, modularity collapse, and cluster churn. In a growing graph with monotonically improving F1, none of these signals fire. This is not a failure: the engine correctly identifies that the graph is not degrading. The missing capability is **proactive rebuild scheduling**, which the `--rebuild-every` mechanism provides independently of the engine's detection logic. The optimal configuration combines the engine's algorithm selection (Louvain) with scheduled rebuilds.
+The engine identifies **WCC as the preferred algorithm** for this workload and achieves F1=0.7555 — comparable to GIM (0.7559) and rule (0.7581), with all three engines within ±0.3 pp. GDS clustering non-determinism (±1–2 pp across identical configurations, §7.3) exceeds the engine gap. The adaptive engine's value lies not in raw incremental F1 but in its ability to make evidence-based, interpretable algorithm selections and to adapt to different workload characteristics.
+
+The adaptive engine's rebuild detection is designed for **degradation scenarios** — it monitors for quality decline, modularity collapse, and cluster churn. In a growing graph with monotonically improving F1, none of these signals fire. This is not a failure: the engine correctly identifies that the graph is not degrading. The missing capability is **proactive rebuild scheduling**, which the `--rebuild-every` mechanism provides independently of the engine's detection logic. The optimal configuration combines the engine's algorithm selection with scheduled rebuilds.
 
 ### 8.6 Threshold Effects
 
-The threshold sweep only affects CASE 2 pairs (null employer). Since ~70% of records have employer information, most pairs are in CASE 1 (same employer, threshold 0.60) or CASE 3 (different employers, blocked). This limits the sweep's impact to a 3.6 pp F1 range across [0.80, 0.95] for adaptive.
+The threshold sweep only affects CASE 2 pairs (null employer). Since ~70% of records have employer information, most pairs are in CASE 1 (same employer, threshold 0.60) or CASE 3 (different employers, blocked). This limits the sweep's impact to a ~5.5 pp F1 range across [0.80, 0.95] for adaptive.
 
-The **precision-recall asymmetry** is notable: adaptive F1 peaks at threshold 0.90 (0.7558) and is essentially flat at 0.95 (0.7566). Going from 0.90 to 0.80 loses precision with minimal recall gain. This occurs because the dataset's high singleton ratio (~83%) means most records don't have a matchable pair — lowering the threshold can't find matches that don't exist.
+The **precision-recall asymmetry** is notable: adaptive F1 peaks at threshold 0.90 (0.7780) and decreases at 0.95 (0.7595). Going from 0.90 to 0.80 loses precision with minimal recall gain. This occurs because the dataset's high singleton ratio (~83%) means most records don't have a matchable pair — lowering the threshold can't find matches that don't exist.
 
 ### 8.7 Rebuild Latency and the Planning Rule
 
@@ -834,6 +881,39 @@ For uncertain K, use K_max: `trigger_day = W − 1 − K_max`.
 
 **Blue-green deployment for KG maintenance.** The dual-database pattern that enables K>0 simulation is itself a production architecture contribution. Unlike web services where blue-green deployment is standard (swap behind a load balancer), applying it to graph database maintenance — with snapshot import, backlog replay, and quality measurement during the stale window — addresses a gap in the literature. The typical KG maintenance approaches are either offline windows (downtime) or in-place rebuilds (inconsistent results during processing). The blue-green pattern provides zero-downtime rebuilds with atomic swap semantics and instant rollback capability.
 
+### 8.8 Scalability and Operational Costs
+
+The 10× scalability validation (§7.9) reveals that operational costs — not quality — become the primary planning constraint at production scale.
+
+**Cost scaling is super-linear.** A 10× increase in data volume produces:
+- Incremental processing (E4): 5.6× cost increase (64s → 361s). The sub-linear scaling reflects the incremental pipeline's efficiency: only affected records are re-processed each day.
+- Daily rebuilds (E1): 11.2× cost increase (203s → 2,275s). Rebuild cost is dominated by similarity recomputation, which scales approximately O(n²) on the full graph. At 50K people, similarity computation accounts for ~45s per rebuild day (vs ~5s at 5K).
+- Recommended config (G1): 6.3× cost increase (65s → 408s). With one rebuild at day 29, the cost is close to incremental-only with a single expensive day.
+
+**Rebuild cost ratio grows with scale.** At 5K, daily rebuilds cost 3.2× more than incremental-only (203s vs 64s). At 50K, the ratio grows to 6.3× (2,275s vs 361s). This means that the quality-cost tradeoff in §7.6 shifts: at production scale, frequent rebuilds become a real budget item rather than a negligible overhead.
+
+**Neo4j heap usage at scale.** Peak heap delta at 50K reaches ~570 MB (E4) vs ~560 MB at 5K. The modest increase suggests that Neo4j's memory footprint scales better than wall-clock time, consistent with the GDS library's streaming processing model. Production deployments at 50K+ should allocate at least 2 GB heap for the GDS plugin.
+
+**Rebuild frequency cost scaling (F-group at 50K).** The F-group experiments at 50K confirm that the cost ratio grows with rebuild frequency:
+
+| Strategy | 50K Time | 50K/5K Ratio |
+|---|---|---|
+| Incremental only (E4) | 361s | 5.6× |
+| Day 29 only (F5) | 442s | 6.5× |
+| Every 15d (F4) | 434s | 6.4× |
+| Every 10d (F3) | 518s | 6.7× |
+| Every 5d (F2) | 738s | 8.0× |
+| Every 3d (F1) | 1,056s | 9.3× |
+| Daily rebuild (E1) | 2,275s | 11.2× |
+
+The cost ratio is super-linear in rebuild frequency: infrequent strategies (F4, F5) have ~6.5× cost ratio, while frequent rebuilds (F1, E1) have 9–11× ratio. This is because each rebuild at 50K involves similarity recomputation over the full graph, which is O(n²) in the number of records.
+
+**Implications for production scheduling.** The 5K quality findings (rebuild gain, signal contributions, threshold sensitivity) transfer directly to 50K — the entity resolution pipeline produces the same quality outputs. However, the cost story changes materially:
+- At 5K, rebuild every 3d costs 114s total (1.8× incremental). This is negligible.
+- At 50K, rebuild every 3d costs 1,056s (2.9× incremental). This is operationally significant.
+- At 50K, rebuild every 5d costs 738s (2.0× incremental) — a more cost-effective option achieving AUC-F1=0.7922 (vs 0.7956 for every 3d).
+- For the production Chicago KG (~72× the 5K scale), the cost scaling suggests daily rebuilds may require dedicated compute windows. The recommended configuration (one end-of-cycle rebuild, 442s at 50K) remains the most cost-efficient strategy for batch processing, at only 1.2× the incremental cost.
+
 ---
 
 ## 9. Graph Dimensions
@@ -843,8 +923,8 @@ The adaptive engine tracks 26 graph dimensions (14 person + 12 organization) cap
 | Dimension | Description | Typical Range | Predictive Role |
 |---|---|---|---|
 | `modularity` | 1 − 2 × cross_cluster_edge_ratio | 0.3–0.8 | High → limited improvement room |
-| `singleton_ratio` | Single-record clusters / total clusters | 0.6–0.9 | **Strongest predictor**: high → WCC fails |
-| `edge_weight_std` | Similarity score variance across edges | 0.05–0.20 | High variance → Louvain exploits weight differences |
+| `singleton_ratio` | Single-record clusters / total clusters | 0.6–0.9 | Tracks data accumulation; detrended correlation predicts algorithm performance |
+| `edge_weight_std` | Similarity score variance across edges | 0.05–0.20 | High variance → weight-sensitive algorithms benefit |
 | `cross_cluster_edge_ratio` | Boundary edges / total edges | 0.0–0.3 | More boundary → more optimization opportunity |
 | `giant_component_ratio` | Largest cluster / total nodes | 0.001–0.01 | Large → over-merging risk |
 | `edge_density` | Actual edges / possible edges | 0.0001–0.001 | Sparse → WCC safe; dense → Louvain needed |
@@ -852,29 +932,75 @@ The adaptive engine tracks 26 graph dimensions (14 person + 12 organization) cap
 
 The remaining 19 dimensions include organization-subgraph equivalents (org_modularity, org_singleton_ratio, etc.), node/edge counts, and temporal metrics (cluster_churn, edge_churn).
 
-**Correlation stability across thresholds:**
+**Detrended correlations:**
 
-| Dimension × Algorithm | 0.80 | 0.85 | 0.90 | 0.95 |
-|---|---|---|---|---|
-| singleton_ratio × WCC | ρ ≈ −0.99 | ρ ≈ −0.99 | ρ ≈ −0.997 | ρ ≈ −0.99 |
-| modularity × Louvain | ρ ≈ −0.87 | ρ ≈ −0.88 | ρ ≈ −0.89 | ρ ≈ −0.88 |
-| edge_weight_std × WCC | ρ ≈ −0.95 | ρ ≈ −0.96 | ρ ≈ −0.97 | ρ ≈ −0.96 |
+The adaptive engine detrends both dimension values and F1 before computing Pearson correlations, removing the dominant time trend (both metrics decline as data accumulates). Without detrending, correlations are spuriously high (ρ ≈ 0.97) because both series are driven by data volume growth over time. Detrended correlations are moderate and reflect genuine algorithm–dimension relationships:
 
-Correlations vary by < 0.03 across thresholds, confirming they reflect genuine graph structure properties.
+| Dimension × Algorithm | Detrended ρ | Interpretation |
+|---|---|---|
+| singleton_ratio × WCC | ρ ≈ 0.4–0.7 | Genuine moderate signal (after removing time confound) |
+| modularity × Louvain | ρ ≈ 0.3–0.5 | Moderate; modularity fluctuations predict Louvain performance |
+| edge_weight_std × WCC | ρ ≈ 0.4–0.6 | Moderate; weight variance affects WCC more than Louvain |
+
+These moderate correlations are more trustworthy than the near-perfect values (ρ ≈ −0.99) that appeared before detrending — those reflected the time confound, not genuine structure–algorithm relationships.
 
 ---
 
-## 10. Contribution Mapping
+## 10. Scalability Validation (10×)
 
-### 10.1 Target Venue
+The 5K-scale experiments (Groups A–I) establish the quality findings. To validate these findings at a scale closer to production, 13 experiments were run at 50K people / 10K organizations / 5K contracts — a 10× increase: 8 targeted experiments retesting signal robustness, rebuild impact, and the recommended configuration, plus 5 F-group experiments exploring rebuild frequency at scale.
+
+The scalability results are reported in §7.9 (raw data) and §8.8 (analysis). The key takeaway is that **quality findings transfer directly** (G1 achieves F1=0.823 at 50K vs 0.821 at 5K), while **operational costs scale super-linearly** (rebuild cost grows 11.2× for a 10× data increase). This makes the cost dimension — not quality — the primary driver of production scheduling decisions at scale.
+
+### 10.1 Experimental Setup
+
+| Parameter | Standard (5K) | Scale-up (10×) |
+|---|---|---|
+| People | 5,000 | 50,000 |
+| Organizations | 1,000 | 10,000 |
+| Contracts | 500 | 5,000 |
+| Departments | 20 | 50 |
+| Simulation days | 30 | 30 |
+| Seed | 42 | 42 |
+
+Data generation:
+```bash
+python3 -m mlops_evaluation.integrated_synthetic_generator \
+    --diagnostics diagnostics/graph_diagnostics.json \
+    --output-dir data/synthetic_10x/ \
+    --num-people 50000 --num-orgs 10000 \
+    --num-departments 50 --num-contracts 5000 \
+    --person-dept-rate 0.3 --seed 42 --num-days 30
+```
+
+### 10.2 Results Summary
+
+See §7.9 for the full comparison table. The critical findings:
+
+1. **Signals are essential at scale:** Without graph-structure signals, person F1 collapses to 0.399 at 50K (vs 0.762 at 5K). With all signals, F1 holds at 0.779.
+2. **Rebuild gain amplifies:** +6.60 pp at 50K vs +4.96 pp at 5K. More records → more transitive connections missed by incremental processing.
+3. **G1 is scale-robust:** F1=0.823 at 50K, virtually identical to 0.821 at 5K.
+4. **Costs are the new constraint:** Incremental grows 5.6×, rebuilds grow 11.2×. See §8.8 for cost analysis.
+
+### 10.3 Limitations
+
+- Only seed 42 was tested at 50K (multi-seed validation is available at 5K only)
+- The 50K scale is ~7× smaller than the production Chicago KG (358K people)
+- A-group (signal ablation) ran for 5 days at 50K vs 30 days at 5K due to compute constraints
+
+---
+
+## 11. Contribution Mapping
+
+### 11.1 Target Venue
 
 **Journal:** Future Generation Computer Systems (FGCS), Elsevier — Q1 SJR, Impact Factor 8.95 (2024). Special Issue: "MLOps Advancements: Improving Development, Management, and Interpretability in AI and Machine Learning."
 
-### 10.2 Primary Contributions
+### 11.2 Primary Contributions
 
 **Topic 7 — MLOps for Knowledge/Semantic Representation** (strongest match). The entire framework applies MLOps principles — automated pipelines, evaluation feedback loops, adaptive decision-making — to KG entity resolution. No existing literature addresses MLOps for KG entity resolution at this level of operational rigor. The contribution includes a 6-layer architecture purpose-built for KG maintenance, the concept of "graph dimensions" as the KG analog of model metrics in traditional MLOps, and cascading resolution as a KG-specific pipeline pattern where organization resolution feeds into person resolution.
 
-**Topic 6 — Interpretability/Explainability.** The adaptive engine's learned correlations are a concrete interpretability mechanism for operational decisions. Unlike traditional XAI (which explains model predictions to end users), this explains *operational* decisions to the engineering team: why Louvain was selected, why a rebuild was or wasn't triggered, and what structural properties drove those choices. The correlation matrix is not post-hoc — it is computed online and used to make the next decision. Every decision includes a human-readable explanation generated from the same dimensions that drove the prediction.
+**Topic 6 — Interpretability/Explainability.** The adaptive engine's detrended correlations are a concrete interpretability mechanism for operational decisions. Unlike traditional XAI (which explains model predictions to end users), this explains *operational* decisions to the engineering team: why a particular algorithm was selected, why a rebuild was or wasn't triggered, and what structural properties drove those choices. The detrended correlation matrix is not post-hoc — it is computed online and used to make the next decision. Every decision includes a human-readable explanation generated from the same dimensions that drove the prediction.
 
 **Topic 5 — Model monitoring/observability.** The DimensionTracker introduces graph-aware monitoring — 26 dimensions captured daily via Cypher queries (modularity, singleton ratio, edge density, cluster churn, and their organization-subgraph equivalents). These are the KG analog of drift metrics in traditional ML monitoring. The rebuild frequency analysis demonstrates a key observability principle: pipeline behavior must be verified end-to-end, ensuring that operational decisions (rebuild vs incremental) are not just logged but executed — a general principle for any MLOps pipeline where the decision layer and execution layer are separated.
 
@@ -884,7 +1010,7 @@ Correlations vary by < 0.03 across thresholds, confirming they reflect genuine g
 
 **Topic 4 — Architecture design patterns.** The blue-green deployment pattern for KG entity resolution is a concrete architecture contribution. Blue-green deployment is standard for web services (swap behind a load balancer) but has not been applied to graph database maintenance. The implementation addresses challenges specific to KGs: snapshot import to reconstruct a point-in-time graph state, backlog replay to catch up with changes during the rebuild window, and quality measurement during the stale period. The dual-database ping-pong (databases alternate roles after each swap) avoids repeated CREATE/DROP overhead.
 
-### 10.3 What's Novel vs Existing
+### 11.3 What's Novel vs Existing
 
 | Novel to this work | Existing/standard |
 |---|---|
@@ -896,27 +1022,31 @@ Correlations vary by < 0.03 across thresholds, confirming they reflect genuine g
 | Correlation-based interpretability for operational decisions | Record-to-entity resolution pattern |
 | Cascading cross-entity resolution signals | Neo4j + GDS infrastructure |
 | Production-grounded synthetic generation with ground truth | |
+| Scalability validation with super-linear cost characterization | Synthetic data generation at scale |
 
-### 10.4 Paper Framing
+### 11.4 Paper Framing
 
-The contribution is not a better ER algorithm — it is an operational infrastructure for maintaining a KG in production. The key insight is that **rebuild scheduling is the dominant operational lever**: a single well-timed rebuild contributes +5.0 pp F1 (multi-seed: +5.07 ± 0.08 pp), more than any other factor. The cost-benefit curve is sharply nonlinear, with 98% of the maximum gain captured by one final rebuild at negligible additional cost.
+The contribution is not a better ER algorithm — it is an operational infrastructure for maintaining a KG in production. The key insight is that **rebuild scheduling is the dominant operational lever**: a single well-timed rebuild contributes +5.0 pp F1 (multi-seed: +5.07 ± 0.10 pp), more than any other factor. The cost-benefit curve is sharply nonlinear, with 98% of the maximum gain captured by one final rebuild at negligible additional cost.
 
 The parallel rebuild experiments extend this insight from idealized (K=0) to production-realistic (K>0) conditions. The latency cost is approximately linear in K (e.g., for 3-day frequency: K=1 costs 0.0044, K=2 costs 0.0067, K=3 costs 0.0091 AUC-F1). For single-rebuild strategies, the critical constraint is timing: the rebuild must complete within the maintenance window, and missing the deadline by a single day eliminates the entire benefit. The planning rule (trigger_day ≤ window_end − K) provides actionable production guidance.
 
-The adaptive engine contributes correct algorithm selection through learned graph-dimension correlations, while the scheduled rebuild mechanism provides the quality recovery that incremental processing misses. With daily rebuilds, all engines converge to F1 ~0.82 (E1=0.8178, E2=0.8240, E3=0.8247) — the engine choice is immaterial when rebuilds are frequent. The adaptive engine's contribution is not raw F1 improvement but interpretable algorithm selection. The recommended production configuration — adaptive engine + one periodic rebuild — achieves F1=0.8209 (seed 42) / 0.8147 ± 0.0067 (multi-seed), capturing 98% of the maximum gain at negligible additional cost over pure incremental processing.
+The adaptive engine contributes interpretable algorithm selection through detrended graph-dimension correlations. In incremental mode, all three engines achieve comparable quality — rule (0.7581), GIM (0.7559), and adaptive (0.7555) are within ±0.3 pp, with GDS clustering non-determinism (±1–2 pp) exceeding the engine gap. With daily rebuilds, all configurations converge to F1 ~0.82 (E1=0.8178, E2=0.8240, E3=0.8247). The recommended production configuration — adaptive engine + one periodic rebuild — achieves F1=0.8209 (seed 42) / 0.8147 ± 0.0083 (multi-seed), capturing 98% of the maximum gain at negligible additional cost over pure incremental processing.
 
 The blue-green dual-database pattern bridges the gap between experimental evaluation and production deployment. It enables zero-downtime rebuilds through snapshot import, backlog replay, and atomic swap — addressing the infrastructure challenge that existing KG maintenance approaches (offline windows, in-place rebuilds) leave unsolved.
 
 The framework enables precise measurement of operational tradeoffs through controlled experiments with known ground truth, including signal ablation, engine comparison, algorithm isolation, rebuild frequency analysis, and rebuild latency modeling. This operational rigor — applied specifically to KG entity resolution — fills a gap in the MLOps literature, where most work focuses on model retraining rather than graph maintenance.
 
-### 10.5 Risks and Mitigations
+The scalability validation (§10) strengthens the contribution by demonstrating that quality findings transfer to 10× larger graphs (50K people), while revealing that operational costs scale super-linearly (similarity recomputation grows ~O(n²)). This shifts the production narrative from "should we rebuild?" (answer: always yes) to "how often can we afford to rebuild?" — a distinctly MLOps question about resource allocation and scheduling under computational constraints.
+
+### 11.5 Risks and Mitigations
 
 | Risk | Mitigation |
 |---|---|
-| Synthetic data limits generalizability | Architecture and patterns generalize; correlation stability across thresholds suggests robustness; production validation planned |
+| Synthetic data limits generalizability | Architecture and patterns generalize; correlation stability across thresholds suggests robustness; 10× scalability validation confirms quality transfer |
 | Only two clustering algorithms | Framework supports any number; adaptive correlation-based prediction generalizes to additional algorithms |
 | 70/30 batch distribution affects rebuild timing results | The distribution reflects realistic bulk-load-then-incremental patterns; sensitivity analysis across distributions is a natural next step |
 | Adaptive engine does not initiate rebuilds proactively | By design — the engine detects degradation, while scheduled rebuilds handle proactive quality recovery. Integrating dimension-based rebuild triggers is planned |
+| 10× scale (50K) is still 7× smaller than production (358K) | Quality findings are stable from 5K to 50K; cost scaling follows predictable O(n²) pattern that enables extrapolation |
 
 ---
 

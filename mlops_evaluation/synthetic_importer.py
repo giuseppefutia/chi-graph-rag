@@ -739,8 +739,13 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             
             # === 5. IMPORT PERSONS ===
             logging.info(f"\n--- Importing Persons (Day {day_str}) ---")
-            # Note: Cascading resolution (resolve_employer_groups) runs automatically
-            # inside batch_people.py between record import and similarity computation.
+            # Set dept file so resolve_department_as_employer() can create
+            # WORKS_FOR_DEPARTMENT links on-the-fly during similarity computation.
+            if person_dept_file:
+                self._people_importer.set_person_dept_file(person_dept_file)
+            # Note: Cascading resolution (resolve_employer_groups) and
+            # resolve_department_as_employer() run automatically inside batch_people.py
+            # between record import and similarity computation.
             self._safe_track_step_start("import_person_records")
             try:
                 self._people_importer.import_data(
@@ -759,18 +764,6 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
                 self._safe_track_step_end(success=False, error=str(e))
                 logging.error(f"Person import failed: {e}")
                 raise
-            
-            # === 6. PERSON-DEPARTMENT RELATIONSHIPS ===
-            if person_dept_file:
-                logging.info("\n--- Creating Person-Department Links ---")
-                self._safe_track_step_start("create_person_dept_links")
-                try:
-                    pd_links = self._import_person_dept_assignments(person_dept_file)
-                    self.import_stats['person_dept_links'] = pd_links
-                    self._safe_track_step_end(success=True)
-                except Exception as e:
-                    self._safe_track_step_end(success=False, error=str(e))
-                    logging.warning(f"Person-department link creation failed: {e}")
             
             # === 7. CROSS-ENTITY LINKS ===
             if org_file:

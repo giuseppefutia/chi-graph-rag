@@ -168,7 +168,13 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                     logging.warning(f"Cascading employer group resolution skipped: {e}")
             else:
                 logging.info("  Cascading resolution: DISABLED (using raw employerId)")
-            
+
+            # Step 2.6: Use department as proxy employer for null-employer records
+            try:
+                self.resolve_department_as_employer()
+            except Exception as e:
+                logging.warning(f"Department-as-employer resolution skipped: {e}")
+
             # Step 3: Create similarity
             self._track_step_start("person_create_similarity")
             try:
@@ -304,7 +310,13 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                     self.resolve_employer_groups()
                 except Exception as e:
                     logging.warning(f"Cascading employer group resolution skipped: {e}")
-            
+
+            # Step 1.6: Department as proxy employer for null-employer records
+            try:
+                self.resolve_department_as_employer()
+            except Exception as e:
+                logging.warning(f"Department-as-employer resolution skipped: {e}")
+
             # Step 2: Find affected records
             self._track_step_start("person_find_affected")
             try:
@@ -399,7 +411,13 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                     self.resolve_employer_groups()
                 except Exception as e:
                     logging.warning(f"Cascading employer group resolution skipped: {e}")
-            
+
+            # Step 2.5: Department as proxy employer for null-employer records
+            try:
+                self.resolve_department_as_employer()
+            except Exception as e:
+                logging.warning(f"Department-as-employer resolution skipped: {e}")
+
             # Step 3: Delete existing clusters, relationships, and similarity edges
             self._track_step_start("person_rebuild_cleanup")
             try:
@@ -623,11 +641,15 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
         
         def _create_affected_similarity(self) -> int:
             """Create similarity edges for affected subgraph.
-            
+
             Employer-aware dual-signal matching:
             - Same employer + name similarity > 0.60: create edge (employer confirms)
             - Null employer + name similarity > threshold: create edge (name-only)
             - Different employer: no edge (employer disambiguates)
+
+            Note: resolve_department_as_employer() sets resolvedEmployerGroup for
+            null-employer records that have a department, so department blocking
+            is handled implicitly via the employer comparison logic.
             """
             self._validate_threshold()
             with self._driver.session(database=self._database) as session:
@@ -745,18 +767,18 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
         
         def resolve_employer_groups(self):
             """Resolve employer identity via OrganizationGroup (cascading resolution).
-            
+
             Maps PersonRecord.employerId (org record ID) → OrganizationGroup.clusterId
             by traversing: PersonRecord.employerId → Organization → OrganizationGroup.
-            
+
             Without this step, PersonRecords use raw employerId (org record IDs) for
             employer comparison. Two records of the same person may reference different
             org records of the same true org → treated as different employers → blocking.
-            
+
             With this step, org resolution discovers that different org records belong
             to the same OrganizationGroup → same resolvedEmployerGroup → same employer
             → lower threshold → higher recall.
-            
+
             Example:
               PersonRecord A → employerId "ORG_REC_001" (ACME CONSTRUCTION)
               PersonRecord B → employerId "ORG_REC_002" (ACME CONST LLC)
@@ -777,6 +799,58 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                 count = result['resolved'] if result else 0
                 logging.info(f"  Cascading resolution: resolved employer groups for {count:,} PersonRecords")
                 return count
+
+        def resolve_department_as_employer(self):
+            """Use department as proxy employer for records with null employer.
+
+            City employees have no employerId but do have a department assignment.
+            At scale, same-name employees in different departments cause massive
+            false positives because the null-employer path uses the standard
+            threshold (0.90) instead of blocking.
+
+            If person_dept_file is set (via set_person_dept_file()), creates
+            WORKS_FOR_DEPARTMENT links first to ensure they exist before resolving.
+
+            Sets resolvedEmployerGroup = 'DEPT_' + department.id for records
+            where employerId is null and a department link exists, enabling the
+            employer-blocking logic to disambiguate employees by department.
+            """
+            # Create dept links if file is available and links are missing
+            if hasattr(self, '_person_dept_file') and self._person_dept_file:
+                self._ensure_dept_links()
+
+            with self._driver.session(database=self._database) as session:
+                result = session.run("""
+                    MATCH (pr:PersonRecord)-[:WORKS_FOR_DEPARTMENT]->(d:Department)
+                    WHERE pr.employerId IS NULL AND pr.resolvedEmployerGroup IS NULL
+                    SET pr.resolvedEmployerGroup = 'DEPT_' + d.id
+                    RETURN count(pr) as resolved
+                """).single()
+                count = result['resolved'] if result else 0
+                logging.info(f"  Department-as-employer: resolved {count:,} null-employer records via department")
+                return count
+
+        def set_person_dept_file(self, filepath: str):
+            """Set the person-department assignments file for dept-as-employer resolution."""
+            self._person_dept_file = filepath
+
+        def _ensure_dept_links(self):
+            """Create WORKS_FOR_DEPARTMENT links from the dept assignments file."""
+            import os
+            import pandas as pd
+            filepath = self._person_dept_file
+            if not filepath or not os.path.exists(filepath):
+                return
+            df = pd.read_csv(filepath)
+            query = """
+            UNWIND $batch as item
+            MATCH (pr:PersonRecord {id: item.PERSON_RECORD_ID})
+            MATCH (d:Department {id: item.DEPARTMENT_ID})
+            MERGE (pr)-[:WORKS_FOR_DEPARTMENT]->(d)
+            """
+            with self._driver.session(database=self._database) as session:
+                session.run(query, {'batch': df.to_dict('records')})
+            logging.info(f"  Department links: ensured {len(df):,} PersonRecord->Department links")
         
         # =====================================================================
         # FULL CLUSTERING HELPERS
@@ -784,11 +858,15 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
         
         def _create_all_similarity(self):
             """Create similarity for all PersonRecords.
-            
+
             Employer-aware dual-signal matching:
             - Same employer + name similarity > 0.60: create edge
             - Null employer + name similarity > threshold: create edge
             - Different employer: no edge
+
+            Note: resolve_department_as_employer() sets resolvedEmployerGroup for
+            null-employer records that have a department, so department blocking
+            is handled implicitly via the employer comparison logic.
             """
             self._validate_threshold()
             with self._driver.session(database=self._database) as session:

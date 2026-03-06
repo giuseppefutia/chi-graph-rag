@@ -9,9 +9,11 @@
 Step 1  Prerequisites            verify Neo4j, plugins, indexes
 Step 2  Graph Diagnostics        python3 -m mlops_evaluation.graph_diagnostics (optional)
 Step 3  Generate Synthetic Data  python3 -m mlops_evaluation.integrated_synthetic_generator
+        3.1  10× Scale Data      --num-people 50000 --num-orgs 10000 (optional)
 Step 4  Run Experiments          bash scripts/run_experiments.sh (44 runs, ~75 min)
         4.3–4.9   Groups A–G    bash scripts/run_experiments.sh A B C D E F G (~48 min)
         4.10–4.11 Groups H–I    bash scripts/run_experiments.sh H I (~26 min)
+        4.13      10× Scale      targeted 50K experiments (~5 hours, optional)
 Step 5  Validate Results         python3 validate_experiments.py (auto-runs at end of step 4)
 Step 6  Analyze Results
         6.1  Notebook             analysis/08_evaluation_results.ipynb (AUC-F1, multi-seed, blue-green)
@@ -145,6 +147,42 @@ Expected: ~70% on day 0, remaining ~30% spread across days 1–29 (roughly 60–
 **Verify:** Check that `person_ground_truth.json` has entries with multiple record IDs (multi-record entities are required for evaluation).
 
 > **Per-day ground truth slicing:** The evaluation automatically filters ground truth per day using BATCH_DAY from the CSV files. At day *t*, only records with `BATCH_DAY <= t` are included in the expected pairs. This requires both the ground truth JSON and the corresponding CSV to be present in the same directory. No extra generation steps are needed — the existing CSV files contain the BATCH_DAY column used for filtering.
+
+### 3.1 Generate 10× Scale Data (optional)
+
+For scalability validation at 50K people / 10K orgs:
+
+```bash
+python3 -m mlops_evaluation.integrated_synthetic_generator \
+    --diagnostics diagnostics/graph_diagnostics.json \
+    --output-dir data/synthetic_10x/ \
+    --num-people 50000 --num-orgs 10000 \
+    --num-departments 50 --num-contracts 5000 \
+    --person-dept-rate 0.3 --seed 42 \
+    --num-days 30
+```
+
+**Expected output:**
+
+```
+Generated 50 departments
+Generated 10000 organizations → ~15467 org records
+Generated 5000 contracts → ~7470 contract records
+Generated 50000 people → ~67774 person records
+Assigned batch days: 70% day 0, 30% distributed across days 1-29
+Wrote 8 files to data/synthetic_10x/
+```
+
+**Approximate file sizes:**
+
+| File | Approx Size |
+|---|---|
+| `synthetic_person_records.csv` | ~8 MB |
+| `synthetic_org_records.csv` | ~2 MB |
+| `person_ground_truth.json` | ~4 MB |
+| `org_ground_truth.json` | ~1 MB |
+
+**Generation time:** ~5 minutes (primarily name generation and ground truth computation).
 
 ---
 
@@ -637,6 +675,138 @@ The script:
 
 **Total expected runtime:** ~75 minutes (all groups), ~20 minutes additional for multi-seed. Group A is fastest (~3 min), Group I is longest (~16 min).
 
+### 4.13 10× Scale Experiments (optional)
+
+For scalability validation at 50K people / 10K orgs. Requires 10× data from Step 3.1.
+
+```bash
+DATA_DIR="data/synthetic_10x"
+RESULTS="results/experiments_10x_seed42"
+PASSWORD="password"
+DATABASE="synthetic"
+SEED=42
+
+COMMON_ARGS="--person-data ${DATA_DIR}/synthetic_person_records.csv \
+    --org-data ${DATA_DIR}/synthetic_org_records.csv \
+    --person-ground-truth ${DATA_DIR}/person_ground_truth.json \
+    --org-ground-truth ${DATA_DIR}/org_ground_truth.json \
+    --department-data ${DATA_DIR}/synthetic_departments.csv \
+    --contract-data ${DATA_DIR}/synthetic_contracts.csv \
+    --contract-records-data ${DATA_DIR}/synthetic_contract_records.csv \
+    --person-dept-data ${DATA_DIR}/person_department_assignments.csv \
+    --password ${PASSWORD} --database ${DATABASE} --clear --seed ${SEED}"
+```
+
+**Targeted experiments (8 runs, ~5 hours):**
+
+```bash
+# A1: Baseline (no signals)
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS}/A1_ablation_no_signals \
+    --num-days 5 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering louvain \
+    --no-cascading --no-contract-signal \
+    --experiment-name "A1_ablation_no_signals"
+
+# A2: Cascading only
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS}/A2_ablation_cascading_only \
+    --num-days 5 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering louvain \
+    --no-contract-signal \
+    --experiment-name "A2_ablation_cascading_only"
+
+# A3: All signals
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS}/A3_ablation_all_signals \
+    --num-days 5 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering louvain \
+    --experiment-name "A3_ablation_all_signals"
+
+# A4: Contract only
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS}/A4_ablation_contract_only \
+    --num-days 5 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering louvain \
+    --no-cascading \
+    --experiment-name "A4_ablation_contract_only"
+
+# A5a: Dept + cascading (omit contract data files)
+DEPT_ONLY_ARGS="--person-data ${DATA_DIR}/synthetic_person_records.csv \
+    --org-data ${DATA_DIR}/synthetic_org_records.csv \
+    --person-ground-truth ${DATA_DIR}/person_ground_truth.json \
+    --org-ground-truth ${DATA_DIR}/org_ground_truth.json \
+    --department-data ${DATA_DIR}/synthetic_departments.csv \
+    --person-dept-data ${DATA_DIR}/person_department_assignments.csv \
+    --password ${PASSWORD} --database ${DATABASE} --clear --seed ${SEED}"
+
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${DEPT_ONLY_ARGS} --output-dir ${RESULTS}/A5a_dept_cascading_no_contract \
+    --num-days 5 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering louvain \
+    --no-contract-signal \
+    --experiment-name "A5a_dept_cascading_no_contract"
+
+# E1: 26 rebuilds (rebuild cost at scale)
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS}/E1_rebuild26_louvain \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine rule --clustering louvain \
+    --force-algorithm louvain \
+    --experiment-name "E1_rebuild26_louvain"
+
+# E4: Incremental baseline
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS}/E4_incremental_louvain_baseline \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering adaptive \
+    --force-algorithm louvain --no-rebuilds \
+    --experiment-name "E4_incremental_louvain_baseline"
+
+# G1: Recommended config
+python3 -m mlops_evaluation.experiment_runner_integrated \
+    ${COMMON_ARGS} --output-dir ${RESULTS}/G1_recommended_config \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine adaptive --clustering adaptive \
+    --rebuild-every 29 \
+    --experiment-name "G1_recommended_config"
+```
+
+**Expected results:**
+
+| Experiment | Person F1 | Org F1 | Duration |
+|---|---|---|---|
+| A1 (no signals) | 0.399 | 0.840 | ~100s |
+| A2 (cascading only) | 0.422 | 0.840 | ~92s |
+| A3 (all signals) | 0.779 | 0.855 | ~104s |
+| A4 (contract only) | 0.399 | 0.855 | ~96s |
+| A5a (dept+cascading) | 0.764 | 0.840 | ~104s |
+| E1 (26 rebuilds) | 0.823 | 0.856 | ~2,275s |
+| E4 (incremental) | 0.757 | 0.856 | ~361s |
+| G1 (recommended) | 0.823 | 0.856 | ~408s |
+
+**Optional: Rebuild frequency at 10× scale (5 additional runs, ~1 hour):**
+
+```bash
+for FREQ in 3 5 10 15 29; do
+    case $FREQ in
+        3)  NAME="F1_rebuild_every03d" ;;
+        5)  NAME="F2_rebuild_every05d" ;;
+        10) NAME="F3_rebuild_every10d" ;;
+        15) NAME="F4_rebuild_every15d" ;;
+        29) NAME="F5_rebuild_every29d" ;;
+    esac
+    python3 -m mlops_evaluation.experiment_runner_integrated \
+        ${COMMON_ARGS} --output-dir ${RESULTS}/${NAME} \
+        --num-days 30 --person-threshold 0.90 \
+        --decision-engine adaptive --clustering adaptive \
+        --force-algorithm louvain --rebuild-every ${FREQ} \
+        --experiment-name "${NAME}"
+done
+```
+
+**Total expected runtime (10× experiments):** ~5 hours for the 8 targeted experiments, ~1 additional hour for the F-group frequency sweep.
+
 ---
 
 ## 5. Validate Results
@@ -957,6 +1127,7 @@ CREATE FULLTEXT INDEX person_record_fullName IF NOT EXISTS
 | Standard | 5,000 | 1,000 | 500 | 30 | ~1–3 min/run | Development, single experiments |
 | Full suite | 5,000 | 1,000 | 500 | 30 × 44 runs | ~75 min | Complete evaluation (all 9 groups) |
 | Partial suite | 5,000 | 1,000 | 500 | 30 × groups | varies | `bash scripts/run_experiments.sh A B` |
+| **10× scale** | **50,000** | **10,000** | **5,000** | **30** | **~6–38 min/run** | **Scalability validation** |
 | Large scale | 20,000 | 5,000 | 2,000 | 30 | ~15 min/run | Scalability testing |
 
 ---
@@ -980,8 +1151,17 @@ CREATE FULLTEXT INDEX person_record_fullName IF NOT EXISTS
 
 | File | Location |
 |---|---|
-| Experiment reports | `results/experiments/*/integrated_report_*.json` |
+| Experiment reports (5K) | `results/experiments/*/integrated_report_*.json` |
+| Experiment reports (50K) | `results/experiments_10x_seed42/*/integrated_report_*.json` |
+| Multi-seed reports | `results/experiments_seed43/`, `results/experiments_seed44/` |
 | Adaptive analysis | `results/experiments/*/integrated_report_*_analysis.json` |
 | Threshold CSV | `threshold_results.csv` (from analyze_threshold_sensitivity.py) |
 | Paper figures | `figures/fig1_*.pdf` through `figures/fig7_*.pdf` |
 | Dashboard | `evaluation_dashboard.html` |
+
+### Synthetic Data
+
+| File | Location | Scale |
+|---|---|---|
+| Standard synthetic data | `data/synthetic/` (8 files) | 5K people, 1K orgs |
+| 10× synthetic data | `data/synthetic_10x/` (8 files) | 50K people, 10K orgs |
