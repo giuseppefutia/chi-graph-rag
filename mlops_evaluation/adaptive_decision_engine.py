@@ -228,9 +228,12 @@ class AdaptiveDecisionResult:
     predictions: Dict[str, float] = field(default_factory=dict)
     key_dimensions: str = ""
     correlations: Dict[str, Dict[str, float]] = field(default_factory=dict)
-    
+
+    # Per-day similarity threshold (used by SmartCompositeEngine; None = use config default)
+    threshold: Optional[float] = None
+
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        d = {
             'action': self.action.value,
             'algorithm': self.algorithm,
             'reason': self.reason,
@@ -240,6 +243,9 @@ class AdaptiveDecisionResult:
             'predictions': self.predictions,
             'key_dimensions': self.key_dimensions,
         }
+        if self.threshold is not None:
+            d['threshold'] = self.threshold
+        return d
 
 
 # =============================================================================

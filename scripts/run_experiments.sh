@@ -12,6 +12,7 @@
 #   G. Recommended Config       (1 run,  30 days)  — adaptive + free algo + 1 rebuild
 #   H. Rebuild Latency          (5 runs, 30 days)  — parallel rebuild, varying K
 #   I. Rebuild Timing           (8 runs, 30 days)  — trigger day × K boundary
+#   K. Quality Shock            (4 runs, 30 days)  — non-stationary data, smart engine adaptation
 #
 # Multi-seed mode (--multi-seed): regenerates synthetic data for seeds 43 and 44,
 # then runs 8 key experiments per seed (A1-A4, E1, E4, F5, G1) for confidence intervals.
@@ -41,6 +42,8 @@ DATABASE="${DATABASE:-synthetic}"
 DATA_DIR="${DATA_DIR:-data/synthetic}"
 OUTPUT_DIR="${OUTPUT_DIR:-results/experiments}"
 DIAGNOSTICS="${DIAGNOSTICS:-diagnostics/graph_diagnostics.json}"
+SHOCK_DATA_DIR="${SHOCK_DATA_DIR:-data/synthetic_shock}"
+SHOCK_OUTPUT_DIR="${SHOCK_OUTPUT_DIR:-results/experiments_shock}"
 
 # ── Parse arguments ──────────────────────────────────────────────────
 MULTI_SEED=0
@@ -55,7 +58,7 @@ for arg in "$@"; do
 done
 
 if [ ${#SELECTED_GROUPS[@]} -eq 0 ]; then
-    SELECTED_GROUPS=(A B C D E F G H I)
+    SELECTED_GROUPS=(A B C D E F G H I J K)
 fi
 
 run_group() {
@@ -81,6 +84,8 @@ for g in "${SELECTED_GROUPS[@]}"; do
         G) TOTAL_RUNS=$((TOTAL_RUNS + 1)) ;;
         H) TOTAL_RUNS=$((TOTAL_RUNS + 5)) ;;
         I) TOTAL_RUNS=$((TOTAL_RUNS + 8)) ;;
+        J) TOTAL_RUNS=$((TOTAL_RUNS + 4)) ;;
+        K) TOTAL_RUNS=$((TOTAL_RUNS + 5)) ;;
     esac
 done
 
@@ -512,6 +517,142 @@ run_experiment "I8_day24_K5" \
 
 echo ""
 echo "  Group I complete"
+echo ""
+fi
+
+# ── GROUP J: SMART COMPOSITE ENGINE (4 runs) ─────────────────────────
+
+if run_group J; then
+echo "=== GROUP J: SMART COMPOSITE ENGINE (4 runs, ~8 min) ==="
+echo "  (Thompson Sampling over (algorithm, threshold) arms)"
+
+# J1: Smart engine, incremental only (compare to B3)
+run_experiment "J1_smart_incremental" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine smart --clustering adaptive \
+    --no-rebuilds \
+    --experiment-name "J1_smart_incremental"
+
+# J2: Smart engine + 1 rebuild at day 29 (compare to G1)
+run_experiment "J2_smart_rebuild29" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine smart --clustering adaptive \
+    --rebuild-every 29 \
+    --experiment-name "J2_smart_rebuild29"
+
+# J3: Smart engine + rebuild every 10d (compare to F3)
+run_experiment "J3_smart_rebuild10d" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine smart --clustering adaptive \
+    --rebuild-every 10 \
+    --experiment-name "J3_smart_rebuild10d"
+
+# J4: Smart engine, 5-day ablation (sanity check — round-robin only)
+run_experiment "J4_smart_ablation_5d" \
+    ${COMMON} --output-dir "${OUTPUT_DIR}" \
+    --num-days 5 --person-threshold 0.90 \
+    --decision-engine smart --clustering adaptive \
+    --no-rebuilds \
+    --experiment-name "J4_smart_ablation_5d"
+
+echo ""
+echo "  Group J complete"
+echo ""
+fi
+
+# ── GROUP K: QUALITY SHOCK (4 runs) ──────────────────────────────────
+
+if run_group K; then
+echo "=== GROUP K: QUALITY SHOCK (4 runs, ~8 min) ==="
+echo "  (non-stationary data: quality degrades at day 15)"
+echo ""
+
+# Generate shock data if not present
+SHOCK_MISSING=0
+for f in \
+    "${SHOCK_DATA_DIR}/synthetic_person_records.csv" \
+    "${SHOCK_DATA_DIR}/synthetic_org_records.csv" \
+    "${SHOCK_DATA_DIR}/person_ground_truth.json" \
+    "${SHOCK_DATA_DIR}/org_ground_truth.json" \
+    "${SHOCK_DATA_DIR}/synthetic_departments.csv" \
+    "${SHOCK_DATA_DIR}/synthetic_contracts.csv" \
+    "${SHOCK_DATA_DIR}/synthetic_contract_records.csv" \
+    "${SHOCK_DATA_DIR}/person_department_assignments.csv"; do
+    if [ ! -f "$f" ]; then
+        SHOCK_MISSING=1
+        break
+    fi
+done
+
+if [ "$SHOCK_MISSING" -eq 1 ]; then
+    echo "  Generating shock synthetic data (quality_shock_day=15, employer_null_rate=0.80)..."
+    python3 -m mlops_evaluation.integrated_synthetic_generator \
+        --diagnostics "${DIAGNOSTICS}" \
+        --num-people 5000 --num-orgs 1000 \
+        --num-departments 20 --num-contracts 500 --person-dept-rate 0.3 \
+        --num-days 30 --seed ${SEED} \
+        --quality-shock-day 15 --quality-shock-employer-null-rate 0.80 \
+        --output-dir "${SHOCK_DATA_DIR}" 2>&1 | tail -15
+    echo "  Shock data generated in ${SHOCK_DATA_DIR}/"
+    echo ""
+fi
+
+SHOCK_COMMON="--person-data ${SHOCK_DATA_DIR}/synthetic_person_records.csv \
+    --org-data ${SHOCK_DATA_DIR}/synthetic_org_records.csv \
+    --person-ground-truth ${SHOCK_DATA_DIR}/person_ground_truth.json \
+    --org-ground-truth ${SHOCK_DATA_DIR}/org_ground_truth.json \
+    --department-data ${SHOCK_DATA_DIR}/synthetic_departments.csv \
+    --contract-data ${SHOCK_DATA_DIR}/synthetic_contracts.csv \
+    --contract-records-data ${SHOCK_DATA_DIR}/synthetic_contract_records.csv \
+    --person-dept-data ${SHOCK_DATA_DIR}/person_department_assignments.csv \
+    --password ${PASSWORD} --database ${DATABASE} --clear --seed ${SEED}"
+
+mkdir -p "${SHOCK_OUTPUT_DIR}"
+
+# K1: Smart engine on shock data (should ADAPT threshold downward)
+run_experiment "K1_smart_shock" \
+    ${SHOCK_COMMON} --output-dir "${SHOCK_OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine smart --clustering adaptive \
+    --no-rebuilds \
+    --experiment-name "K1_smart_shock"
+
+# K2: Static rule engine at threshold 0.90 (should SUFFER from shock)
+run_experiment "K2_rule_090_shock" \
+    ${SHOCK_COMMON} --output-dir "${SHOCK_OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine rule --clustering louvain \
+    --no-rebuilds \
+    --experiment-name "K2_rule_090_shock"
+
+# K3: Static rule engine at threshold 0.85 (should be ROBUST post-shock)
+run_experiment "K3_rule_085_shock" \
+    ${SHOCK_COMMON} --output-dir "${SHOCK_OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.85 \
+    --decision-engine rule --clustering louvain \
+    --no-rebuilds \
+    --experiment-name "K3_rule_085_shock"
+
+# K4: Smart engine + 1 rebuild (combines adaptation + rebuild)
+run_experiment "K4_smart_shock_rebuild" \
+    ${SHOCK_COMMON} --output-dir "${SHOCK_OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine smart --clustering adaptive \
+    --rebuild-every 29 \
+    --experiment-name "K4_smart_shock_rebuild"
+
+# K5: Smart engine with REACTIVE REBUILD (no --no-rebuilds → engine triggers rebuild on quality drop)
+run_experiment "K5_smart_shock_reactive" \
+    ${SHOCK_COMMON} --output-dir "${SHOCK_OUTPUT_DIR}" \
+    --num-days 30 --person-threshold 0.90 \
+    --decision-engine smart --clustering adaptive \
+    --experiment-name "K5_smart_shock_reactive"
+
+echo ""
+echo "  Group K complete (results in ${SHOCK_OUTPUT_DIR}/)"
 echo ""
 fi
 

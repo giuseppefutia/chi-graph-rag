@@ -749,11 +749,14 @@ class IntegratedSyntheticGenerator:
         person_dept_rate: float = 0.0,
         random_seed: Optional[int] = None,
         compute_expected_edges: bool = True,
-        num_days: int = 5
+        num_days: int = 5,
+        quality_shock_day: Optional[int] = None,
+        quality_shock_typo_rate: float = 0.0,
+        quality_shock_employer_null_rate: float = 0.80,
     ):
         """
         Generate all synthetic data with cross-entity relationships.
-        
+
         Args:
             num_people: Number of true person entities
             num_orgs: Number of true organization entities
@@ -763,6 +766,9 @@ class IntegratedSyntheticGenerator:
             random_seed: Random seed for reproducibility
             compute_expected_edges: Whether to compute expected similarity edges
             num_days: Number of days to assign batch days
+            quality_shock_day: Batch day at which data quality degrades (None = no shock)
+            quality_shock_typo_rate: Extra typo probability per name component for post-shock records
+            quality_shock_employer_null_rate: Probability of nulling employer_id for post-shock records
         """
         if random_seed is not None:
             random.seed(random_seed)
@@ -804,7 +810,15 @@ class IntegratedSyntheticGenerator:
         # Step 6: Assign batch days
         logging.info("\nStep 6: Assigning batch days...")
         self._assign_batch_days(num_days=num_days)
-        
+
+        # Step 6.5: Apply quality shock (if configured)
+        if quality_shock_day is not None:
+            logging.info(f"\nStep 6.5: Applying quality shock (day >= {quality_shock_day}, "
+                         f"typo_rate={quality_shock_typo_rate:.0%}, "
+                         f"employer_null_rate={quality_shock_employer_null_rate:.0%})...")
+            self._apply_quality_shock(quality_shock_day, quality_shock_typo_rate,
+                                      num_days, quality_shock_employer_null_rate)
+
         # Step 7: Compute expected edges
         if compute_expected_edges:
             logging.info("\nStep 7: Computing expected similarity edges...")
@@ -1402,7 +1416,94 @@ class IntegratedSyntheticGenerator:
         
         for record in self.contract_records:
             record.batch_day = 0 if random.random() < 0.7 else random.randint(1, num_days - 1)
-    
+
+    # =========================================================================
+    # QUALITY SHOCK
+    # =========================================================================
+
+    def _apply_quality_shock(self, shock_day: int, shock_typo_rate: float,
+                             num_days: int, shock_employer_null_rate: float = 0.0):
+        """Apply data quality degradation to person records arriving on or after shock_day.
+
+        Supports two shock mechanisms (can be combined):
+
+        1. Name typos (shock_typo_rate > 0): Additional character-level typos per
+           name component. Drops Sørensen-Dice similarity for affected pairs.
+
+        2. Employer signal loss (shock_employer_null_rate > 0): Nulls out employer_id,
+           forcing records from the permissive same-employer threshold (0.60) to the
+           stricter name-only threshold. This shifts the optimal operating point:
+           pairs that matched at 0.60 now need similarity > 0.85/0.90 to match,
+           making the threshold choice critical.
+
+        The employer signal loss is the primary mechanism for creating conditions
+        where the Thompson Sampling bandit can demonstrate threshold adaptation.
+        """
+        if shock_day >= num_days:
+            logging.warning(f"  Quality shock day {shock_day} >= num_days {num_days}; "
+                            f"no records affected.")
+            self._shock_day = shock_day
+            self._shock_typo_rate = shock_typo_rate
+            self._shock_employer_null_rate = shock_employer_null_rate
+            self._shock_affected_count = 0
+            return
+
+        if shock_day <= 0:
+            logging.warning(f"  Quality shock day {shock_day} <= 0; "
+                            f"ALL records will be degraded.")
+
+        affected = 0
+        total_extra_typos = 0
+        employers_nulled = 0
+
+        for record in self.person_records:
+            if record.batch_day < shock_day:
+                continue
+
+            affected += 1
+
+            # Employer signal loss
+            if record.employer_id and shock_employer_null_rate > 0:
+                if random.random() < shock_employer_null_rate:
+                    record.employer_id = None
+                    employers_nulled += 1
+
+            # Name typos
+            if shock_typo_rate > 0:
+                components_modified = 0
+
+                if record.first_name and random.random() < shock_typo_rate:
+                    record.first_name = self.person_name_generator._introduce_typo(record.first_name)
+                    components_modified += 1
+
+                if record.middle_name and random.random() < shock_typo_rate:
+                    record.middle_name = self.person_name_generator._introduce_typo(record.middle_name)
+                    components_modified += 1
+
+                if record.last_name and random.random() < shock_typo_rate:
+                    record.last_name = self.person_name_generator._introduce_typo(record.last_name)
+                    components_modified += 1
+
+                # Recompute full_name from (possibly modified) components
+                parts = [p for p in [record.first_name, record.middle_name, record.last_name] if p]
+                record.full_name = ' '.join(parts) if parts else None
+
+                total_extra_typos += components_modified
+
+        self._shock_day = shock_day
+        self._shock_typo_rate = shock_typo_rate
+        self._shock_employer_null_rate = shock_employer_null_rate
+        self._shock_affected_count = affected
+
+        logging.info(f"  Quality shock applied: {affected} records affected "
+                     f"(batch_day >= {shock_day})")
+        if shock_typo_rate > 0:
+            logging.info(f"  Extra typos introduced: {total_extra_typos} "
+                         f"(avg {total_extra_typos / max(affected, 1):.2f} per record)")
+        if shock_employer_null_rate > 0:
+            logging.info(f"  Employer IDs nulled: {employers_nulled}/{affected} "
+                         f"({employers_nulled / max(affected, 1):.0%})")
+
     # =========================================================================
     # EXPECTED EDGES COMPUTATION
     # =========================================================================
@@ -1704,6 +1805,12 @@ class IntegratedSyntheticGenerator:
                 'person_records': len(self.person_records),
                 'person_dept_assignments': len(self.person_dept_assignments),
             },
+            'quality_shock': {
+                'shock_day': getattr(self, '_shock_day', None),
+                'shock_typo_rate': getattr(self, '_shock_typo_rate', None),
+                'shock_employer_null_rate': getattr(self, '_shock_employer_null_rate', None),
+                'affected_records': getattr(self, '_shock_affected_count', 0),
+            },
         }
         with open(filepath, 'w') as f:
             json.dump(signals, f, indent=2)
@@ -1738,7 +1845,13 @@ if __name__ == '__main__':
     parser.add_argument('--person-dept-rate', type=float, default=0.0, help='Person-department assignment rate')
     parser.add_argument('--seed', type=int, default=None, help='Random seed')
     parser.add_argument('--num-days', type=int, default=5, help='Number of batch days for simulation')
-    
+    parser.add_argument('--quality-shock-day', type=int, default=None,
+                        help='Batch day at which data quality degrades (None=no shock)')
+    parser.add_argument('--quality-shock-typo-rate', type=float, default=0.0,
+                        help='Extra typo probability per name component for post-shock records')
+    parser.add_argument('--quality-shock-employer-null-rate', type=float, default=0.80,
+                        help='Probability of nulling employer_id for post-shock records (default: 0.80)')
+
     args = parser.parse_args()
     
     with open(args.diagnostics, 'r') as f:
@@ -1752,6 +1865,9 @@ if __name__ == '__main__':
         num_contracts=args.num_contracts,
         person_dept_rate=args.person_dept_rate,
         random_seed=args.seed,
-        num_days=args.num_days
+        num_days=args.num_days,
+        quality_shock_day=args.quality_shock_day,
+        quality_shock_typo_rate=args.quality_shock_typo_rate,
+        quality_shock_employer_null_rate=args.quality_shock_employer_null_rate,
     )
     generator.export_all(args.output_dir)

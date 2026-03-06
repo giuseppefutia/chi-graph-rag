@@ -7,16 +7,17 @@
 
 This document presents an MLOps pipeline for evaluating entity resolution in Knowledge Graphs. The system is built around a Chicago municipal Knowledge Graph (358,511 person records, 50,585 organizations, 87,452 contracts). Because manual labeling is infeasible, the pipeline extracts statistical patterns from production and generates synthetic data where correct answers are known by construction.
 
-Two graph-structure signals — cascading resolution and contract co-occurrence — improve entity resolution quality in ways structurally impossible in flat-file approaches. Three decision engines (rule-based, GIM, adaptive) and two maintenance strategies (incremental vs full rebuild) are compared over 30-day simulations, including realistic rebuild latency via a blue-green dual-database deployment pattern. Key findings:
+Two graph-structure signals — cascading resolution and contract co-occurrence — improve entity resolution quality in ways structurally impossible in flat-file approaches. Four decision engines (rule-based, GIM, adaptive, and smart composite) and two maintenance strategies (incremental vs full rebuild) are compared over 30-day simulations, including realistic rebuild latency via a blue-green dual-database deployment pattern and non-stationary data conditions via quality shocks. Key findings:
 
 - **Full rebuilds are the most impactful operational lever.** A single rebuild at day 29 recovers the full rebuild benefit. Across 3 seeds, the rebuild gain is +5.07 ± 0.10 pp (§8.4). AUC-F1 favors more frequent rebuilds (F1 every 3d: AUC-F1=0.8142 vs single rebuild F5: AUC-F1=0.7855).
 - **Rebuild latency has a measurable but manageable cost.** Each day of rebuild latency (K) costs approximately 0.0015–0.003 AUC-F1 per rebuild cycle for frequent rebuilds (§7.7). For single-rebuild strategies, the trigger must satisfy trigger_day + K ≤ window_end; one day too late yields zero benefit (§7.8). A blue-green dual-database pattern enables zero-downtime rebuilds with snapshot import and backlog replay (§2.3).
 - **All three engines achieve comparable incremental quality.** The adaptive engine (F1=0.7555), rule engine (0.7581), and GIM (0.7559) produce F1 within ±0.3 pp of each other in incremental-only mode (§7.2). The adaptive engine's detrended learning identifies WCC as the preferred algorithm, but GDS clustering non-determinism (±1–2 pp across identical configurations, §7.3) exceeds the engine gap. With rebuilds, all algorithms converge to F1~0.82 (§7.5).
 - **Graph-structure signals provide complementary improvements.** Cascading resolution contributes +3.25 ± 0.61 pp person F1 (3-seed mean) by propagating organization resolution to person matching. Contract co-occurrence contributes +1.75 pp org F1 (deterministic) through graph topology reasoning. Departments alone have no measurable effect at current scale (§7.1). The signals are independent and additive.
 - **Threshold sensitivity is secondary.** Across four thresholds (0.80–0.95), the threshold sweep accounts for ~5.5 pp F1 variation, compared to +5.07 pp from rebuild strategy and +3.25 pp from cascading resolution.
+- **Reactive rebuild timing demonstrates adaptive value under non-stationary conditions.** When data quality degrades mid-simulation (employer-null shock at day 15), the smart composite engine detects the F1 drop within 6 days and triggers a rebuild that recovers +4.56 pp F1 immediately (§7.11). The reactive engine achieves AUC-F1=0.7709, outperforming static baselines (K2: 0.7643, K3: 0.7576) and approaching scheduled rebuild quality (K4: 0.7727) — without requiring human-planned rebuild schedules (§8.9).
 - **Findings scale to 10× larger graphs.** At 50K people / 10K orgs, the recommended configuration (G1) maintains Person F1=0.823, virtually identical to the 5K result (0.821). Rebuild gain amplifies from +4.96 pp to +6.60 pp (§7.9). Operational costs scale super-linearly: total runtime grows from 64s to 361s (5.6×) for incremental and from 203s to 2,275s (11.2×) for daily rebuilds (§8.8). Similarity computation dominates the cost increase.
 
-The framework demonstrates that rebuild scheduling is the central operational decision in KG entity resolution, while algorithm and engine choice are secondary in incremental mode. The recommended configuration (G1: adaptive + periodic rebuild) achieves Person F1=0.8147 ± 0.0083 across 3 seeds at 5K, and F1=0.8228 at 50K. For production deployment where rebuilds take K days, the planning rule is: trigger_day ≤ window_end − K (§8.7).
+The framework demonstrates that rebuild scheduling is the central operational decision in KG entity resolution, while algorithm and engine choice are secondary in incremental mode. The recommended configuration (G1: adaptive + periodic rebuild) achieves Person F1=0.8147 ± 0.0083 across 3 seeds at 5K, and F1=0.8228 at 50K. For production deployment where rebuilds take K days, the planning rule is: trigger_day ≤ window_end − K (§8.7). Under non-stationary conditions, the smart composite engine's reactive rebuild trigger provides data-driven recovery from quality degradation (§8.9).
 
 ---
 
@@ -299,6 +300,22 @@ Learns from both outcomes and graph structure through three progressively sophis
 
 **Observed behavior:** Balanced exploration (L,W,L,W,L) through day 4, learns WCC preference through detrended comparison by day 12, settles on WCC with rising confidence by day 15. Achieves F1=0.7555 in incremental-only mode — comparable to rule (0.7581) and GIM (0.7559). The engines produce F1 within ±0.3 pp, with GDS clustering non-determinism (±1–2 pp) exceeding the engine gap. Zero engine-initiated rebuilds at all thresholds. When combined with scheduled rebuilds, the adaptive engine's algorithm selection and scheduled rebuild strategy produce F1=0.8209 (G1 recommended config).
 
+### 4.5 Smart Composite Engine (Thompson Sampling)
+
+**Module:** `smart_composite_engine.py`
+
+Uses Thompson Sampling (a multi-armed bandit algorithm) to jointly select clustering algorithm and similarity threshold. The arm space consists of 4 combinations: (louvain, 0.85), (louvain, 0.90), (wcc, 0.85), (wcc, 0.90). Each arm maintains a Beta posterior updated with a median-relative reward signal (F1 ≥ rolling median = success).
+
+**Phase 1 — Round-robin (Days 0–3):** Cycles through all 4 arms once to collect initial data.
+
+**Phase 2 — Thompson Sampling (Days 4+):** Draws from Beta posteriors, selects the arm with the highest sample. A 10% uniform exploration rate ensures continued learning.
+
+**Reactive rebuild detection:** Compares the mean F1 of the last 5 days against the prior 5 days. When the drop exceeds 2 pp, the engine returns `FULL_REBUILD` (with 5-day cooldown and minimum 6-day warmup). This mechanism is designed for non-stationary environments where data quality shifts mid-simulation.
+
+**Observed behavior in steady-state (Group J):** All 4 arms produce similar F1 (Louvain avg 0.7762, WCC avg 0.7799) because the bimodal Sørensen-Dice similarity distribution places only 6.3% of true match pairs in the 0.85–0.90 threshold-sensitive range. The bandit converges weakly to wcc_0.85 but the posterior means are indistinguishable. J1 achieves F1=0.7589, comparable to B3 (adaptive, 0.7555).
+
+**Observed behavior under quality shock (Group K):** When employer-null shock degrades post-day-15 records, F1 drops ~3–5 pp over 5 days across all configurations. The reactive rebuild trigger fires at day 21, recovering +4.56 pp F1 immediately. K5 (reactive) achieves AUC-F1=0.7709, outperforming static baselines (K2: 0.7643, K3: 0.7576).
+
 ---
 
 ## 5. Evaluation Metrics
@@ -362,7 +379,7 @@ Full rebuilds raise the ceiling by re-evaluating all candidates and re-clusterin
 
 ### 6.1 Overview
 
-The evaluation runs experiments organized into nine groups (44 experiments total). Each experiment is a complete end-to-end pipeline run: synthetic data imported into Neo4j, entity resolution performed daily, quality measured against ground truth after each day. All experiments use the same synthetic dataset (seed 42), same ground truth, and same Neo4j instance (cleared between runs).
+The evaluation runs experiments organized into eleven groups (53 experiments total). Each experiment is a complete end-to-end pipeline run: synthetic data imported into Neo4j, entity resolution performed daily, quality measured against ground truth after each day. Groups A–J use the same synthetic dataset (seed 42), same ground truth, and same Neo4j instance (cleared between runs). Group K uses separate shock data with degraded post-day-15 records.
 
 | Group | Experiments | What It Tests | Days |
 |---|---|---|---|
@@ -375,6 +392,8 @@ The evaluation runs experiments organized into nine groups (44 experiments total
 | G. Recommended Config | 1 | Does the adaptive engine converge to optimal production settings? | 30 |
 | H. Parallel Rebuild Latency | 5 | How does rebuild duration (K) erode the rebuild benefit? | 30 |
 | I. Rebuild Timing with Latency | 8 | How early must a rebuild trigger to complete within the maintenance window? | 30 |
+| J. Smart Composite Engine | 4 | Does Thompson Sampling improve over adaptive/rule engines? | 5–30 |
+| K. Quality Shock & Reactive Rebuild | 5 | Can the engine detect and recover from data quality degradation? | 30 |
 
 ### 6.2 Group A — Ablation Study
 
@@ -501,6 +520,33 @@ Holds constant: threshold 0.90, all signals ON, adaptive engine, forced Louvain.
 The 30-day simulation processes days 0–29. A rebuild triggered on day *t* with duration K completes on day *t+K*. If *t+K > 29*, the swap never executes and the experiment runs as incremental-only. This group directly answers: "given that a rebuild takes K days, how early must you trigger it to realize the benefit?"
 
 The contrast between paired experiments (e.g., I1 vs I5: same K=1, trigger shifted by one day) isolates the boundary condition. The "just in time" experiments (I5–I8) show the rebuild benefit arriving on the last possible day, while the "too late" experiments (I1–I4) show the consequence of missing the window.
+
+### 6.11 Group J — Smart Composite Engine
+
+Holds constant: threshold 0.90 (default arm), all signals ON, smart composite engine. Varies: rebuild strategy.
+
+```
+#43  incremental only, 30 days       (J1, compare to B3)
+#44  rebuild every 29 days            (J2, compare to G1)
+#45  rebuild every 10 days            (J3, compare to F3)
+#46  incremental only, 5 days         (J4, sanity check — round-robin only)
+```
+
+This group answers: "does the Thompson Sampling bandit improve over the adaptive engine under steady-state conditions?" J1 vs B3 compares incremental quality, J2 vs G1 compares with rebuilds, and J4 verifies that the round-robin phase produces reasonable baseline quality in 5 days.
+
+### 6.12 Group K — Quality Shock & Reactive Rebuild
+
+Holds constant: all signals ON, 30 days, smart composite engine for K1/K4/K5. Varies: engine type, threshold, rebuild strategy. Uses **shock data** (`data/synthetic_shock/`): identical to standard synthetic data except that 80% of records arriving on day ≥ 15 have their `employer_id` nulled. This forces those records from the permissive same-employer threshold (0.60) to the name-only threshold (0.85/0.90), simulating a data quality degradation.
+
+```
+#47  smart engine, no rebuilds            (K1, baseline under shock)
+#48  rule engine, threshold 0.90, no rebuilds  (K2, static baseline)
+#49  rule engine, threshold 0.85, no rebuilds  (K3, oracle comparison)
+#50  smart engine, scheduled rebuild d29  (K4, scheduled recovery)
+#51  smart engine, reactive rebuild       (K5, engine-triggered recovery)
+```
+
+This group answers: "can the smart engine detect and recover from data quality degradation?" K1–K3 establish that threshold choice doesn't help (bimodal similarity distribution). K4 shows scheduled rebuild value. K5 tests the reactive rebuild trigger — the engine monitors F1 and triggers a rebuild when quality drops.
 
 ---
 
@@ -788,6 +834,51 @@ To test whether the 5K findings generalize, 13 experiments were run at 50K peopl
 
 The cost ratio increases with rebuild frequency: from 6.4× (infrequent rebuilds) to 9.3× (every 3d). This confirms that the quality-cost tradeoff shifts at scale — frequent rebuilds that were "free" at 5K become a significant budget item at 50K. The optimal production strategy depends on whether the priority is final F1 (one end-of-cycle rebuild) or sustained AUC-F1 (frequent rebuilds at higher cost).
 
+### 7.10 Group J — Smart Composite Engine
+
+The smart composite engine (Thompson Sampling bandit) is tested under steady-state conditions to compare against the adaptive and rule engines from Groups B and G.
+
+| Run | Strategy | Person F1 | AUC-F1 | Comparison |
+|---|---|---|---|---|
+| J1. Smart incremental | No rebuilds | 0.7589 | 0.7776 | ≈ B3 adaptive (0.7555) |
+| J2. Smart + rebuild d29 | 1 rebuild | 0.8152 | 0.7777 | ≈ G1 recommended (0.8147) |
+| J3. Smart + rebuild 10d | 3 rebuilds | 0.8057 | 0.8044 | ≈ F3 (0.8031) |
+| J4. Smart 5-day | Sanity check | 0.7909 | 0.7949 | Round-robin only |
+
+**Key findings:**
+
+1. **The bandit matches existing engines in steady state.** J1 achieves F1=0.7589, within the ±0.3 pp range of B1 (rule, 0.7581), B2 (GIM, 0.7559), and B3 (adaptive, 0.7555). Engine choice remains secondary to rebuild strategy.
+
+2. **Rebuild dominates engine choice.** J2 (0.8152) matches G1 (0.8147) — the +5 pp rebuild gain overwhelms any engine difference, consistent with §7.5.
+
+3. **Arms don't converge.** All 4 arms produce similar F1 (Louvain avg 0.7762, WCC avg 0.7799). The bimodal Sørensen-Dice distribution places only ~6.3% of true match pairs in the 0.85–0.90 threshold-sensitive range, leaving no signal for the bandit to exploit. Best arm: wcc_0.85 (posterior mean 0.35, not significant).
+
+4. **The bandit's value requires non-stationary conditions** — tested in Group K.
+
+### 7.11 Group K — Quality Shock & Reactive Rebuild
+
+Group K tests the smart engine under non-stationary conditions. An employer-null shock at day 15 removes employer_id from 80% of post-shock records (810 records affected), forcing them from the permissive same-employer threshold (0.60) to the stricter name-only threshold (0.85/0.90).
+
+| Run | Engine | Threshold | Rebuilds | Person F1 | AUC-F1 |
+|---|---|---|---|---|---|
+| K1. Smart no-rebuild | Smart | Adaptive | 0 (2 detected, suppressed) | 0.7018 | 0.7580 |
+| K2. Rule 0.90 | Rule | 0.90 | 0 | 0.7080 | 0.7643 |
+| K3. Rule 0.85 | Rule | 0.85 | 0 | 0.7003 | 0.7576 |
+| K4. Smart + sched d29 | Smart | Adaptive | 1 (scheduled) | 0.7526 | 0.7727 |
+| K5. Smart reactive | Smart | Adaptive | 1 (engine-triggered, day 21) | 0.7446 | 0.7709 |
+
+**Key findings:**
+
+1. **The quality shock produces a clear F1 inflection.** All experiments show F1 declining from ~0.78 (day 14) to ~0.70–0.74 (day 29) as degraded records accumulate. The shock effect is visible starting day 15–16.
+
+2. **Threshold adaptation is ineffective.** K2 (0.90) and K3 (0.85) achieve nearly identical recall (±0.2 pp) because the bimodal similarity distribution means a missing employer_id drops pair similarity well below both thresholds. K2 slightly outperforms K3 due to better precision at the stricter threshold.
+
+3. **Reactive rebuild recovers from shock.** K5 detects the quality degradation at day 21 (F1 dropped 2.00 pp over 5-day window) and triggers a full rebuild. The rebuild immediately recovers F1 from 0.7422 (day 19) to 0.7878 (day 20) — a +4.56 pp jump.
+
+4. **Reactive matches scheduled rebuild.** K5 AUC-F1 (0.7709) is within 0.18 pp of K4 (0.7727), achieving comparable quality without a predefined rebuild schedule. K5 outperforms all no-rebuild configurations (K1: +1.29 pp AUC-F1, K2: +0.66 pp, K3: +1.33 pp).
+
+5. **The smart engine's adaptive value is in rebuild timing, not threshold selection.** The Thompson Sampling arm selection provides no advantage (§7.10), but the quality monitoring and reactive rebuild trigger provides measurable value under distribution shift.
+
 ---
 
 ## 8. Analysis
@@ -913,6 +1004,18 @@ The cost ratio is super-linear in rebuild frequency: infrequent strategies (F4, 
 - At 50K, rebuild every 3d costs 1,056s (2.9× incremental). This is operationally significant.
 - At 50K, rebuild every 5d costs 738s (2.0× incremental) — a more cost-effective option achieving AUC-F1=0.7922 (vs 0.7956 for every 3d).
 - For the production Chicago KG (~72× the 5K scale), the cost scaling suggests daily rebuilds may require dedicated compute windows. The recommended configuration (one end-of-cycle rebuild, 442s at 50K) remains the most cost-efficient strategy for batch processing, at only 1.2× the incremental cost.
+
+### 8.9 Adaptive Rebuild Timing
+
+Groups J and K reveal that the smart composite engine's value lies not in parameter selection (threshold, algorithm) but in **reactive rebuild timing** — detecting data quality degradation and triggering corrective action.
+
+**Why threshold adaptation fails.** The Sørensen-Dice similarity distribution for same-entity record pairs is bimodal: ~52% of pairs score >0.95 (easy matches), ~31% score <0.85 (difficult mismatches), and only ~6.3% fall in the 0.85–0.90 threshold-sensitive range. This means that moving the threshold between 0.85 and 0.90 affects very few matching decisions, making the 4-arm bandit's threshold selection effectively neutral. This is a structural property of character-level similarity metrics on name data — small character changes (typos, missing names) tend to produce large similarity drops rather than marginal ones.
+
+**Why reactive rebuild works.** Rebuilds are the dominant quality lever (+5 pp, §8.1), and quality degradation from data distribution shifts produces a detectable F1 signal. The smart engine's sliding window comparison (5-day lookback, 2 pp threshold) detects the shock-induced F1 drop within 6 days of onset (day 15 shock → day 21 rebuild trigger). The rebuild recomputes all similarity edges from scratch, recovering transitive connections that incremental processing lost when employer-null records failed to match at the name-only threshold.
+
+**Comparison with scheduled rebuilds.** The reactive approach (K5, AUC-F1=0.7709) achieves comparable quality to a scheduled day-29 rebuild (K4, AUC-F1=0.7727) without requiring advance knowledge of when to rebuild. In production, scheduled rebuilds require capacity planning and fixed windows (§8.7); reactive rebuilds adapt to the actual data quality trajectory. The two approaches are complementary: scheduled rebuilds handle steady-state quality maintenance (§7.6), while reactive rebuilds handle unexpected distribution shifts.
+
+**Limitations.** The reactive rebuild mechanism was tested with a single, abrupt quality shock. Gradual degradation, multiple shocks, or oscillating data quality may produce different behavior. The 2 pp threshold and 5-day cooldown were chosen for this scenario; production deployment would require tuning these parameters to the expected degradation patterns.
 
 ---
 

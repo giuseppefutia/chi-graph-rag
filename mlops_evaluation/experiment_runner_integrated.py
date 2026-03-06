@@ -546,6 +546,15 @@ class IntegratedExperimentRunner:
                     self.gim_adapter = AdaptiveDecisionEngine(self.driver, self.config.neo4j_database, seed=self.config.seed)
                     self.decision_engine = None  # Not using rule-based engine
                     logging.info("Adaptive DecisionEngine initialized (graph-contextual)")
+                elif self.config.decision_engine_mode == 'smart':
+                    # Use Smart Composite engine (Thompson Sampling over algo+threshold)
+                    try:
+                        from .smart_composite_engine import SmartCompositeEngine
+                    except ImportError:
+                        from smart_composite_engine import SmartCompositeEngine
+                    self.gim_adapter = SmartCompositeEngine(self.driver, self.config.neo4j_database, seed=self.config.seed)
+                    self.decision_engine = None
+                    logging.info("SmartCompositeEngine initialized (Thompson Sampling)")
                 elif self.config.decision_engine_mode == 'gim':
                     # Use GIM-based decision engine
                     try:
@@ -705,11 +714,22 @@ class IntegratedExperimentRunner:
             recommended_clustering = self.config.force_clustering_algorithm
             decision['clustering_algorithm'] = recommended_clustering
         
+        need_importer_recreate = False
         if recommended_clustering != self.current_clustering_algorithm:
             logging.info(f"  Switching clustering: {self.current_clustering_algorithm} -> {recommended_clustering}")
             self.current_clustering_algorithm = recommended_clustering
-            self.importer = self._create_profiled_importer(use_louvain=(recommended_clustering == "louvain"))
-        
+            need_importer_recreate = True
+
+        # Propagate per-day threshold from decision (SmartCompositeEngine)
+        recommended_threshold = decision.get('threshold')
+        if recommended_threshold is not None and recommended_threshold != self.config.person_similarity_threshold:
+            logging.info(f"  Switching threshold: {self.config.person_similarity_threshold} -> {recommended_threshold}")
+            self.config.person_similarity_threshold = recommended_threshold
+            need_importer_recreate = True
+
+        if need_importer_recreate:
+            self.importer = self._create_profiled_importer(use_louvain=(self.current_clustering_algorithm == "louvain"))
+
         day_result.update_decision = decision.get('update_decision', '')
         day_result.clustering_algorithm = recommended_clustering
         day_result.decision_reason = decision.get('reason', '')
@@ -1022,7 +1042,7 @@ class IntegratedExperimentRunner:
         
         # Use GIM/Adaptive adapter if configured
         if self.gim_adapter is not None:
-            if self.config.decision_engine_mode == 'adaptive':
+            if self.config.decision_engine_mode in ('adaptive', 'smart'):
                 return self._get_adaptive_decision(day, entity_type, last_quality)
             else:
                 return self._get_gim_decision(day, entity_type, last_quality)
@@ -1095,6 +1115,7 @@ class IntegratedExperimentRunner:
                 'reason': reason,
                 'level': level,
                 'gim_metrics': gim_metrics,
+                'threshold': result.threshold,
             }
             
         except Exception as e:
@@ -1102,11 +1123,12 @@ class IntegratedExperimentRunner:
             import traceback
             traceback.print_exc()
             return {
-                'update_decision': self.config.update_strategy, 
-                'clustering_algorithm': self.current_clustering_algorithm, 
+                'update_decision': self.config.update_strategy,
+                'clustering_algorithm': self.current_clustering_algorithm,
                 'reason': f'Adaptive fallback due to error: {e}',
                 'level': 0,
-                'gim_metrics': {}
+                'gim_metrics': {},
+                'threshold': None,
             }
     
     def _get_gim_decision(self, day: int, entity_type: str, last_quality: Dict[str, float]) -> Dict[str, Any]:
@@ -1610,7 +1632,7 @@ class IntegratedExperimentRunner:
         print(f"Days skipped: {self.report.days_skipped}")
         
         # Print adaptive engine summary if available
-        if self.config.decision_engine_mode == 'adaptive' and self.gim_adapter is not None:
+        if self.config.decision_engine_mode in ('adaptive', 'smart') and self.gim_adapter is not None:
             try:
                 export = self.gim_adapter.get_analysis_export()
                 summary = export.get('summary', {})
@@ -1702,8 +1724,8 @@ def main():
     parser.add_argument('--person-dept-data', default=None,
                         help='Path to person-department assignments CSV')
     # Decision engine mode: rule, gim, or adaptive
-    parser.add_argument('--decision-engine', choices=['rule', 'gim', 'adaptive'], default='rule',
-                        help='Decision engine: rule (threshold), gim (impact), or adaptive (learning)')
+    parser.add_argument('--decision-engine', choices=['rule', 'gim', 'adaptive', 'smart'], default='rule',
+                        help='Decision engine: rule (threshold), gim (impact), adaptive (learning), or smart (Thompson Sampling)')
     parser.add_argument('--seed', type=int, default=None,
                         help='Random seed for reproducibility')
     parser.add_argument('--force-algorithm', choices=['wcc', 'louvain'], default=None,
