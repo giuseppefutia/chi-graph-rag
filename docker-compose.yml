@@ -27,6 +27,20 @@ services:
     restart: unless-stopped
     
   # =============================================================================
+  # SENZING - Entity Resolution Engine (gRPC API)
+  # =============================================================================
+  senzing:
+    image: senzing/serve-grpc:latest
+    container_name: senzing-grpc
+    ports:
+      - "8261:8261"   # gRPC API
+    environment:
+      # Uncomment and set to use a POC license (>500 records):
+      # - SENZING_LICENSE_STRING=<base64-encoded-license>
+      - SENZING_ENGINE_CONFIGURATION_JSON=
+    restart: unless-stopped
+
+  # =============================================================================
   # MEMGRAPH - In-Memory Graph Database
   # =============================================================================
   memgraph:
