@@ -71,7 +71,11 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
         def __init__(self, database: str = "synthetic", use_louvain: bool = True,
                      person_similarity_threshold: float = None,
                      enable_cascading_resolution: bool = True,
-                     enable_contract_signal: bool = True):
+                     enable_contract_signal: bool = True,
+                     similarity_method: str = "dice",
+                     nickname_expansion: bool = False,
+                     diff_employer_threshold: float = 999.0,
+                     first_last_retrieval: bool = False):
             if person_similarity_threshold is None:
                 raise ValueError(
                     "person_similarity_threshold is required. "
@@ -84,6 +88,10 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             self.person_similarity_threshold = person_similarity_threshold
             self.enable_cascading_resolution = enable_cascading_resolution
             self.enable_contract_signal = enable_contract_signal
+            self.similarity_method = similarity_method
+            self.nickname_expansion = nickname_expansion
+            self.diff_employer_threshold = diff_employer_threshold
+            self.first_last_retrieval = first_last_retrieval
             
             # Will be initialized after connect()
             self._people_importer = None
@@ -138,6 +146,10 @@ def synthetic_importer_factory(base_importer_cls, backend: str):
             self._people_importer._database = self._database
             self._people_importer.use_louvain = self.use_louvain
             self._people_importer.similarity_threshold = self.person_similarity_threshold
+            self._people_importer.similarity_method = self.similarity_method
+            self._people_importer.nickname_expansion = self.nickname_expansion
+            self._people_importer.diff_employer_threshold = self.diff_employer_threshold
+            self._people_importer.first_last_retrieval = self.first_last_retrieval
             self._people_importer.enable_cascading_resolution = self.enable_cascading_resolution
             
             self._orgs_importer = BatchOrgsImporter()

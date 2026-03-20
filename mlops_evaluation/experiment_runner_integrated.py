@@ -279,7 +279,7 @@ class IntegratedExperimentConfig:
     neo4j_database: str = "synthetic"
     enable_wandb: bool = False
     person_similarity_threshold: float = 0.90
-    enable_cascading_resolution: bool = True   # Orgâ†’Person cascading employer groups
+    enable_cascading_resolution: bool = True   # Orgâ†'Person cascading employer groups
     enable_contract_signal: bool = True         # Contract co-occurrence for orgs
     decision_engine_mode: str = "rule"          # "rule", "gim", or "adaptive"
     seed: Optional[int] = None                   # Random seed for reproducibility
@@ -288,6 +288,10 @@ class IntegratedExperimentConfig:
     suppress_engine_rebuilds: bool = False              # Ignore engine rebuild requests (--no-rebuilds)
     enable_parallel_rebuild: bool = False               # Simulate realistic rebuild latency (blue-green)
     parallel_rebuild_duration: int = 3                  # K: simulated days per rebuild
+    similarity_method: str = "dice"                    # "dice", "jaro_winkler", or "levenshtein"
+    nickname_expansion: bool = False                   # Normalize names with nickname dictionary
+    diff_employer_threshold: float = 999.0             # Threshold for different employers (999.0=blocked, 0.95=strict)
+    first_last_retrieval: bool = False                 # Use first+last name only for fulltext candidate retrieval
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -627,11 +631,17 @@ class IntegratedExperimentRunner:
             person_similarity_threshold=self.config.person_similarity_threshold,
             enable_cascading_resolution=self.config.enable_cascading_resolution,
             enable_contract_signal=self.config.enable_contract_signal,
+            similarity_method=self.config.similarity_method,
+            nickname_expansion=self.config.nickname_expansion,
+            diff_employer_threshold=self.config.diff_employer_threshold,
+            first_last_retrieval=self.config.first_last_retrieval,
         )
         importer._driver = self.driver
         importer._database = self.config.neo4j_database
         importer._init_batch_importers()
         logging.info(f"  Person similarity threshold: {self.config.person_similarity_threshold}")
+        logging.info(f"  Similarity method: {self.config.similarity_method}")
+        logging.info(f"  Nickname expansion: {'ON' if self.config.nickname_expansion else 'OFF'}")
         logging.info(f"  Cascading resolution: {'ON' if self.config.enable_cascading_resolution else 'OFF'}")
         logging.info(f"  Contract co-occurrence: {'ON' if self.config.enable_contract_signal else 'OFF'}")
         return importer
@@ -1643,7 +1653,7 @@ class IntegratedExperimentRunner:
                 if hasattr(self.gim_adapter, 'correlations') and self.gim_adapter.correlations:
                     print(f"  Learned correlations: {len(self.gim_adapter.correlations.get('louvain', {}))} dimensions")
                 
-                # Org tracking summary (NEW â€” unified engine v3.0)
+                # Org tracking summary (NEW â€" unified engine v3.0)
                 if summary.get('org_final_f1', 0) > 0:
                     print(f"\n--- Organization Tracking (Unified Engine) ---")
                     print(f"  Org final F1: {summary.get('org_final_f1', 0):.4f}")
@@ -1710,9 +1720,18 @@ def main():
     parser.add_argument('--experiment-name', default=None)
     parser.add_argument('--enable-wandb', action='store_true')
     parser.add_argument('--person-threshold', type=float, default=0.90,
-                        help='Person similarity threshold (SÃ¸rensen-Dice, default: 0.90)')
+                        help='Person similarity threshold (default: 0.90)')
+    parser.add_argument('--similarity-method', type=str, default='dice',
+                        choices=['dice', 'jaro_winkler', 'levenshtein', 'component'],
+                        help='Name similarity method (default: dice)')
+    parser.add_argument('--nickname-expansion', action='store_true',
+                        help='Normalize names with nickname dictionary before similarity')
+    parser.add_argument('--diff-employer-threshold', type=float, default=999.0,
+                        help='Threshold for different employers (999.0=blocked, 0.95=strict match)')
+    parser.add_argument('--first-last-retrieval', action='store_true',
+                        help='Use first+last name only for fulltext candidate retrieval (skip middle words)')
     parser.add_argument('--no-cascading', action='store_true',
-                        help='Disable cascading orgâ†’person resolution')
+                        help='Disable cascading org->person resolution')
     parser.add_argument('--no-contract-signal', action='store_true',
                         help='Disable contract co-occurrence signal for orgs')
     parser.add_argument('--department-data', default=None,
@@ -1774,6 +1793,10 @@ def main():
         suppress_engine_rebuilds=args.no_rebuilds,
         enable_parallel_rebuild=args.parallel_rebuild,
         parallel_rebuild_duration=args.rebuild_duration,
+        similarity_method=args.similarity_method,
+        nickname_expansion=args.nickname_expansion,
+        diff_employer_threshold=args.diff_employer_threshold,
+        first_last_retrieval=args.first_last_retrieval,
     )
     runner = IntegratedExperimentRunner(config)
     report = runner.run()
