@@ -45,6 +45,10 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             self.batch_size = 1000
             self.similarity_threshold = None  # REQUIRED: must be set before use (e.g. 0.90 for evaluation, 0.695 for production)
             self.same_employer_threshold = 0.60  # Lower threshold when employer confirms match (hardcoded, not varied in experiments)
+            self.diff_employer_threshold = 999.0  # Threshold for different employers (999.0 = blocked, 0.95 = strict match)
+            self.similarity_method = "dice"  # "dice", "jaro_winkler", "levenshtein", or "component"
+            self.nickname_expansion = False  # Normalize names with nickname dictionary before similarity
+            self.first_last_retrieval = False  # Use only first+last name for fulltext candidate retrieval (skip middle words)
             self.use_louvain = True
             self.enable_cascading_resolution = True  # Can be toggled off for ablation
             
@@ -65,6 +69,157 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                 "singleton_clusters": 0,
             })
         
+        # Common nicknames -> canonical form (uppercase)
+        NICKNAME_MAP = {
+            'MIKE': 'MICHAEL', 'MICK': 'MICHAEL',
+            'BILL': 'WILLIAM', 'BILLY': 'WILLIAM', 'WILL': 'WILLIAM', 'WILLY': 'WILLIAM',
+            'BOB': 'ROBERT', 'BOBBY': 'ROBERT', 'ROB': 'ROBERT',
+            'JIM': 'JAMES', 'JIMMY': 'JAMES', 'JAMIE': 'JAMES',
+            'DICK': 'RICHARD', 'RICK': 'RICHARD', 'RICH': 'RICHARD',
+            'CHRIS': 'CHRISTOPHER',
+            'TONY': 'ANTHONY',
+            'STEVE': 'STEVEN', 'STEPHEN': 'STEVEN',
+            'DAVE': 'DAVID',
+            'TOM': 'THOMAS', 'TOMMY': 'THOMAS',
+            'DAN': 'DANIEL', 'DANNY': 'DANIEL',
+            'MATT': 'MATTHEW',
+            'NICK': 'NICHOLAS',
+            'LARRY': 'LAWRENCE',
+            'ED': 'EDWARD', 'EDDIE': 'EDWARD',
+            'JEFF': 'JEFFREY',
+            'JOE': 'JOSEPH', 'JOEY': 'JOSEPH',
+            'JENNY': 'JENNIFER', 'JEN': 'JENNIFER',
+            'KATE': 'KATHERINE', 'KATHY': 'KATHERINE', 'KATIE': 'KATHERINE',
+            'BETH': 'ELIZABETH', 'LIZ': 'ELIZABETH', 'LIZZY': 'ELIZABETH',
+            'SUE': 'SUSAN', 'SUZY': 'SUSAN',
+            'PAT': 'PATRICIA', 'PATTY': 'PATRICIA',
+            'PEGGY': 'MARGARET', 'MEG': 'MARGARET',
+            'ALEX': 'ALEXANDER',
+            'BEN': 'BENJAMIN',
+            'CHARLIE': 'CHARLES',
+            'FRED': 'FREDERICK',
+            'HARRY': 'HAROLD',
+            'JACK': 'JOHN',
+            'JERRY': 'GERALD',
+            'RAY': 'RAYMOND',
+            'SAM': 'SAMUEL',
+            'TED': 'THEODORE',
+        }
+
+        def _similarity_cypher_expr(self, var_a: str, var_b: str) -> str:
+            """Return the Cypher expression for computing similarity between two name strings.
+
+            Methods:
+            - dice: Sorensen-Dice on full name string
+            - jaro_winkler: Jaro-Winkler distance (1 - distance) on full name
+            - levenshtein: Levenshtein similarity on full name
+            - component: Compare first and last names separately, ignore middle names.
+                         Handles partial names (single word = last name match only).
+                         Score = 0.5 * first_sim + 0.5 * last_sim (or just last_sim for partials).
+            """
+            if self.similarity_method == "jaro_winkler":
+                return f"(1.0 - apoc.text.jaroWinklerDistance({var_a}, {var_b}))"
+            elif self.similarity_method == "levenshtein":
+                return f"apoc.text.levenshteinSimilarity({var_a}, {var_b})"
+            elif self.similarity_method == "component":
+                # Split both names into words, extract first and last.
+                # For partial names (1 word), try matching against both first and last
+                # of the other name and take the best match.
+                # For multi-word names, compare first vs first + last vs last, ignoring middle.
+                return f"""CASE
+                    // Both single-word: compare directly
+                    WHEN size(split({var_a}, ' ')) = 1 AND size(split({var_b}, ' ')) = 1
+                        THEN apoc.text.sorensenDiceSimilarity({var_a}, {var_b})
+                    // A is single-word: try against first and last of B, take max
+                    WHEN size(split({var_a}, ' ')) = 1
+                        THEN CASE
+                            WHEN apoc.text.sorensenDiceSimilarity({var_a}, split({var_b}, ' ')[0])
+                               > apoc.text.sorensenDiceSimilarity({var_a}, split({var_b}, ' ')[size(split({var_b}, ' '))-1])
+                            THEN apoc.text.sorensenDiceSimilarity({var_a}, split({var_b}, ' ')[0])
+                            ELSE apoc.text.sorensenDiceSimilarity({var_a}, split({var_b}, ' ')[size(split({var_b}, ' '))-1])
+                        END
+                    // B is single-word: try against first and last of A, take max
+                    WHEN size(split({var_b}, ' ')) = 1
+                        THEN CASE
+                            WHEN apoc.text.sorensenDiceSimilarity(split({var_a}, ' ')[0], {var_b})
+                               > apoc.text.sorensenDiceSimilarity(split({var_a}, ' ')[size(split({var_a}, ' '))-1], {var_b})
+                            THEN apoc.text.sorensenDiceSimilarity(split({var_a}, ' ')[0], {var_b})
+                            ELSE apoc.text.sorensenDiceSimilarity(split({var_a}, ' ')[size(split({var_a}, ' '))-1], {var_b})
+                        END
+                    // Both multi-word: compare first vs first, last vs last, average
+                    ELSE (
+                        apoc.text.sorensenDiceSimilarity(
+                            split({var_a}, ' ')[0],
+                            split({var_b}, ' ')[0])
+                        + apoc.text.sorensenDiceSimilarity(
+                            split({var_a}, ' ')[size(split({var_a}, ' '))-1],
+                            split({var_b}, ' ')[size(split({var_b}, ' '))-1])
+                    ) / 2.0
+                END"""
+            else:  # default: dice
+                return f"apoc.text.sorensenDiceSimilarity({var_a}, {var_b})"
+
+        def _normalize_names_cypher(self):
+            """Set normalizedName on all PersonRecord nodes.
+
+            Normalization steps (executed in Cypher):
+            1. Uppercase + trim
+            2. Remove single-character middle initials (e.g. 'J', 'P')
+            3. Remove trailing dots from abbreviations (e.g. 'J.' -> removed)
+            4. Expand nicknames to canonical forms
+            """
+            # Build Cypher CASE expression for nickname expansion
+            cases = "\n".join(
+                f"                        WHEN w = '{nick}' THEN '{canon}'"
+                for nick, canon in self.NICKNAME_MAP.items()
+            )
+            query = f"""
+                MATCH (p:PersonRecord)
+                WHERE p.fullName IS NOT NULL AND p.fullName <> ''
+                WITH p, toUpper(trim(p.fullName)) as name
+                WITH p, [w IN split(name, ' ')
+                         WHERE trim(w) <> ''
+                         | trim(apoc.text.replace(w, '\\\\.', ''))
+                        ] as words
+                WITH p, [w IN words WHERE size(w) > 1 |
+                    CASE
+{cases}
+                        ELSE w
+                    END
+                ] as normalized_words
+                SET p.normalizedName = apoc.text.join(normalized_words, ' ')
+                RETURN count(p) as updated
+            """
+            with self._driver.session(database=self._database) as session:
+                result = session.run(query).single()
+                count = result["updated"]
+                logging.info(f"  Normalized {count} person names (nicknames + initials)")
+                return count
+
+        @property
+        def _name_field(self):
+            """The node property to use for similarity comparison."""
+            return "normalizedName" if self.nickname_expansion else "fullName"
+
+        @property
+        def _name_index(self):
+            """The fulltext index to use for candidate retrieval."""
+            return "person_record_normalizedName" if self.nickname_expansion else "person_record_fullName"
+
+        def _fulltext_words_cypher(self, name_var: str, record_var: str) -> str:
+            """Return Cypher lines that produce a `words` variable for fulltext search.
+
+            When first_last_retrieval=True, uses only the first and last words
+            (skipping middle names) for broader candidate retrieval.
+            When False (default), uses all words — preserving original behavior.
+            """
+            if self.first_last_retrieval:
+                return f"""WITH {record_var}, {name_var}, [x IN split({name_var}, ' ') WHERE trim(x) <> '' | trim(x)] as all_words
+            WITH {record_var}, {name_var}, CASE WHEN size(all_words) > 2 THEN [all_words[0], all_words[size(all_words)-1]] ELSE all_words END as search_words
+            WITH {record_var}, {name_var}, [w IN search_words | w + '~0.65'] as words"""
+            else:
+                return f"WITH {record_var}, {name_var}, [x IN split({name_var}, ' ') WHERE trim(x) <> '' | trim(x) + '~0.65'] as words"
+
         def _validate_threshold(self):
             """Ensure similarity_threshold has been explicitly set before use."""
             if self.similarity_threshold is None:
@@ -119,7 +274,8 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                 "CREATE CONSTRAINT person_record_id IF NOT EXISTS FOR (node:PersonRecord) REQUIRE node.id IS UNIQUE",
                 "CREATE INDEX person_record_component_id IF NOT EXISTS FOR (node:PersonRecord) ON (node.componentId)",
                 "CREATE INDEX person_record_employer_id IF NOT EXISTS FOR (node:PersonRecord) ON (node.employerId)",
-                "CREATE FULLTEXT INDEX person_record_fullName IF NOT EXISTS FOR (node:PersonRecord) ON EACH [node.fullName]"
+                "CREATE FULLTEXT INDEX person_record_fullName IF NOT EXISTS FOR (node:PersonRecord) ON EACH [node.fullName]",
+                "CREATE FULLTEXT INDEX person_record_normalizedName IF NOT EXISTS FOR (node:PersonRecord) ON EACH [node.normalizedName]"
             ]
             for query in queries:
                 with self._driver.session(database=self._database) as session:
@@ -174,6 +330,10 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                 self.resolve_department_as_employer()
             except Exception as e:
                 logging.warning(f"Department-as-employer resolution skipped: {e}")
+
+            # Step 2.5: Normalize names (nickname expansion + initial removal)
+            if self.nickname_expansion:
+                self._normalize_names_cypher()
 
             # Step 3: Create similarity
             self._track_step_start("person_create_similarity")
@@ -336,6 +496,10 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                 self._track_step_end(success=False, error=str(e))
                 raise
             
+            # Step 3.5: Normalize names for new records
+            if self.nickname_expansion:
+                self._normalize_names_cypher()
+
             # Step 4: Create similarity for affected
             self._track_step_start("person_create_similarity")
             try:
@@ -427,6 +591,10 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                 self._track_step_end(success=False, error=str(e))
                 raise
             
+            # Step 3.5: Normalize names for rebuild
+            if self.nickname_expansion:
+                self._normalize_names_cypher()
+
             # Step 4: Re-create ALL similarity edges from scratch
             self._track_step_start("person_create_similarity")
             try:
@@ -563,16 +731,20 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             - Different employer: not affected (employer disambiguates)
             """
             self._validate_threshold()
-            direct_query = """
+            nf = self._name_field
+            ni = self._name_index
+            sim_expr = self._similarity_cypher_expr("name", f"node.{nf}")
+            ft_words_new = self._fulltext_words_cypher("name", "new")
+            direct_query = f"""
             MATCH (new:NewRecord)
-            WHERE new.fullName IS NOT NULL AND new.fullName <> ''
-            WITH new, new.fullName as name
-            WITH new, name, [x IN split(name, ' ') WHERE trim(x) <> '' | trim(x) + '~0.65'] as words
+            WHERE new.{nf} IS NOT NULL AND new.{nf} <> ''
+            WITH new, new.{nf} as name
+            {ft_words_new}
             WHERE size(words) > 0
-            CALL db.index.fulltext.queryNodes('person_record_fullName', apoc.text.join(words, ' AND '))
+            CALL db.index.fulltext.queryNodes('{ni}', apoc.text.join(words, ' AND '))
             YIELD node
             WHERE node <> new AND NOT node:NewRecord
-            WITH new, node, apoc.text.sorensenDiceSimilarity(name, node.fullName) as simil,
+            WITH new, node, {sim_expr} as simil,
                  COALESCE(new.resolvedEmployerGroup, new.employerId) as emp1, COALESCE(node.resolvedEmployerGroup, node.employerId) as emp2
             WITH new, node, simil,
                  CASE
@@ -580,7 +752,7 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                      THEN $same_employer_threshold
                    WHEN emp1 IS NULL OR emp2 IS NULL
                      THEN $threshold
-                   ELSE 999.0
+                   ELSE $diff_employer_threshold
                  END as effective_threshold
             WHERE simil > effective_threshold
             SET node:AffectedPersonRecord
@@ -602,7 +774,8 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             with self._driver.session(database=self._database) as session:
                 r1 = session.run(direct_query, {
                     'threshold': self.similarity_threshold,
-                    'same_employer_threshold': self.same_employer_threshold
+                    'same_employer_threshold': self.same_employer_threshold,
+                    'diff_employer_threshold': self.diff_employer_threshold
                 }).single()
                 direct = r1['direct'] if r1 else 0
                 
@@ -652,19 +825,23 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             is handled implicitly via the employer comparison logic.
             """
             self._validate_threshold()
+            nf = self._name_field
+            ni = self._name_index
+            sim_expr = self._similarity_cypher_expr("name", f"node.{nf}")
+            ft_words_p = self._fulltext_words_cypher("name", "p")
             with self._driver.session(database=self._database) as session:
                 session.run("MATCH (pr:AffectedPersonRecord)-[r:IS_SIMILAR_TO]-() DELETE r")
-                
-                result = session.run("""
+
+                result = session.run(f"""
                     MATCH (p:AffectedPersonRecord)
-                    WHERE p.fullName IS NOT NULL AND p.fullName <> ''
-                    WITH p, p.fullName as name
-                    WITH p, name, [x IN split(name, ' ') WHERE trim(x) <> '' | trim(x) + '~0.65'] as words
+                    WHERE p.{nf} IS NOT NULL AND p.{nf} <> ''
+                    WITH p, p.{nf} as name
+                    {ft_words_p}
                     WHERE size(words) > 0
-                    CALL db.index.fulltext.queryNodes('person_record_fullName', apoc.text.join(words, ' AND '))
+                    CALL db.index.fulltext.queryNodes('{ni}', apoc.text.join(words, ' AND '))
                     YIELD node
                     WHERE node <> p AND id(node) > id(p)
-                    WITH p, node, apoc.text.sorensenDiceSimilarity(name, node.fullName) as simil,
+                    WITH p, node, {sim_expr} as simil,
                          COALESCE(p.resolvedEmployerGroup, p.employerId) as emp1, COALESCE(node.resolvedEmployerGroup, node.employerId) as emp2
                     WITH p, node, simil,
                          CASE
@@ -679,9 +856,10 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                     RETURN count(r) as created
                 """, {
                     'threshold': self.similarity_threshold,
-                    'same_employer_threshold': self.same_employer_threshold
+                    'same_employer_threshold': self.same_employer_threshold,
+                    'diff_employer_threshold': self.diff_employer_threshold
                 }).single()
-                
+
                 count = result['created'] if result else 0
                 logging.info(f"  Created {count:,} similarity edges")
                 return count
@@ -869,16 +1047,20 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
             is handled implicitly via the employer comparison logic.
             """
             self._validate_threshold()
+            nf = self._name_field
+            ni = self._name_index
+            sim_expr = self._similarity_cypher_expr("name", f"node.{nf}")
+            ft_words_p = self._fulltext_words_cypher("name", "p")
             with self._driver.session(database=self._database) as session:
-                result = session.run("""
+                result = session.run(f"""
                     MATCH (p:PersonRecord)
-                    WHERE p.fullName IS NOT NULL AND p.fullName <> ''
-                    WITH p, p.fullName as name
-                    WITH p, name, [x IN split(name, ' ') WHERE trim(x) <> '' | trim(x) + '~0.65'] as words
+                    WHERE p.{nf} IS NOT NULL AND p.{nf} <> ''
+                    WITH p, p.{nf} as name
+                    {ft_words_p}
                     WHERE size(words) > 0
-                    CALL db.index.fulltext.queryNodes('person_record_fullName', apoc.text.join(words, ' AND '))
+                    CALL db.index.fulltext.queryNodes('{ni}', apoc.text.join(words, ' AND '))
                     YIELD node WHERE node <> p AND id(node) > id(p)
-                    WITH p, node, apoc.text.sorensenDiceSimilarity(name, node.fullName) as simil,
+                    WITH p, node, {sim_expr} as simil,
                          COALESCE(p.resolvedEmployerGroup, p.employerId) as emp1, COALESCE(node.resolvedEmployerGroup, node.employerId) as emp2
                     WITH p, node, simil,
                          CASE
@@ -893,7 +1075,8 @@ def chi_batch_people_importer_factory_profiled(base_importer_cls, backend: str):
                     RETURN count(r) as created
                 """, {
                     'threshold': self.similarity_threshold,
-                    'same_employer_threshold': self.same_employer_threshold
+                    'same_employer_threshold': self.same_employer_threshold,
+                    'diff_employer_threshold': self.diff_employer_threshold
                 }).single()
                 count = result['created'] if result else 0
                 self._track_similarity_relationships(count)
