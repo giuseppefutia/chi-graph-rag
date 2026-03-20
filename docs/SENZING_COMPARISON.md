@@ -19,7 +19,7 @@ Both pipelines process the same synthetic dataset under identical conditions:
 | Person entities | 340 |
 | Person records | 498 |
 | Organization entities | 70 (112 records) |
-| Departments | 20 (100% assignment rate) |
+| Departments | 20 |
 | Contracts | 100 (141 records) |
 | Simulation days | 30 |
 | Batch distribution | 70% day 0, 30% across days 1–29 |
@@ -160,7 +160,6 @@ The comparison illustrates a general MLOps tradeoff between commercial black-box
 | Operational awareness | None (stateless resolver) | Rebuild scheduling, drift monitoring, adaptive decisions |
 | Vendor dependency | Commercial license required | Open-source stack (Neo4j + GDS + APOC) |
 | Signal scope | Name + employer per record | Graph topology (contracts, departments, cascading) |
-| Speed | 12× faster | Sub-second per day at 500 records |
 
 For production KG maintenance — where accountability, auditability, and operational control are requirements — the graph-native pipeline provides capabilities that no commercial ER engine addresses. The 4.0pp F1 cost is the measurable price of these capabilities.
 
