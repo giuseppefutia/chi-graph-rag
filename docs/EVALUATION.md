@@ -1141,6 +1141,8 @@ The framework enables precise measurement of operational tradeoffs through contr
 
 The scalability validation (§10) strengthens the contribution by demonstrating that quality findings transfer to 10× larger graphs (50K people), while revealing that operational costs scale super-linearly (similarity recomputation grows ~O(n²)). This shifts the production narrative from "should we rebuild?" (answer: always yes) to "how often can we afford to rebuild?" — a distinctly MLOps question about resource allocation and scheduling under computational constraints.
 
+A commercial baseline comparison against Senzing 4.2.0 (see [SENZING_COMPARISON.md](SENZING_COMPARISON.md)) positions the framework against the industry-standard ER engine used in the ERKG architecture pattern. On identical 30-day simulations (498 records), the graph-native pipeline achieves F1=0.916 vs Senzing's F1=0.956, with identical precision (1.0). The 4.0pp gap is driven entirely by Senzing's proprietary name-matching model. The graph-native pipeline provides capabilities structurally absent from Senzing: graph-structure signals (cascading resolution, contract co-occurrence), operational lifecycle management (rebuild scheduling, drift monitoring, adaptive decisions), and full interpretability (auditable similarity scores, configurable thresholds, decision engine explanations). These capabilities — not raw ER quality — are the contribution of this work.
+
 ### 11.5 Risks and Mitigations
 
 | Risk | Mitigation |
