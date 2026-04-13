@@ -1,0 +1,281 @@
+{
+  "metadata": {
+    "database": "synthetic10x",
+    "total_days": 5,
+    "current_level": 1,
+    "version": "3.0-unified"
+  },
+  "quality_history": [
+    {
+      "timestamp": "2026-03-02T08:10:31.927071",
+      "day": 1,
+      "precision": 0.2882921133637618,
+      "recall": 0.6568848758465011,
+      "f1": 0.40071802690141883
+    },
+    {
+      "timestamp": "2026-03-02T08:10:38.783879",
+      "day": 2,
+      "precision": 0.2876688723462917,
+      "recall": 0.6529255319148937,
+      "f1": 0.399377990430622
+    },
+    {
+      "timestamp": "2026-03-02T08:10:47.067085",
+      "day": 3,
+      "precision": 0.28783783783783784,
+      "recall": 0.6483524845902139,
+      "f1": 0.3986804239489015
+    },
+    {
+      "timestamp": "2026-03-02T08:10:53.925735",
+      "day": 4,
+      "precision": 0.28764771902026803,
+      "recall": 0.644050258684405,
+      "f1": 0.3976816356334429
+    },
+    {
+      "timestamp": "2026-03-02T08:11:02.680049",
+      "day": 5,
+      "precision": 0.28942154665627334,
+      "recall": 0.6396984924623116,
+      "f1": 0.39853306200943667
+    }
+  ],
+  "org_quality_history": [
+    {
+      "timestamp": "2026-03-02T08:10:31.405702",
+      "day": 1,
+      "precision": 0.9136181260325702,
+      "recall": 0.8036122067676977,
+      "f1": 0.8550916721890877
+    },
+    {
+      "timestamp": "2026-03-02T08:10:38.270388",
+      "day": 2,
+      "precision": 0.9141414141414141,
+      "recall": 0.8037949132014534,
+      "f1": 0.8554242749731472
+    },
+    {
+      "timestamp": "2026-03-02T08:10:46.554699",
+      "day": 3,
+      "precision": 0.9137892626420138,
+      "recall": 0.8036833855799373,
+      "f1": 0.8552069217137496
+    },
+    {
+      "timestamp": "2026-03-02T08:10:53.426212",
+      "day": 4,
+      "precision": 0.9143664420778091,
+      "recall": 0.8025562762304463,
+      "f1": 0.8548206847505841
+    },
+    {
+      "timestamp": "2026-03-02T08:11:02.168590",
+      "day": 5,
+      "precision": 0.9149430139299283,
+      "recall": 0.8023320377568017,
+      "f1": 0.8549452716694607
+    }
+  ],
+  "algorithm_outcomes": {
+    "louvain": [
+      0.40071802690141883,
+      0.3986804239489015,
+      0.39853306200943667
+    ],
+    "wcc": [
+      0.399377990430622,
+      0.3976816356334429
+    ]
+  },
+  "algorithm_outcomes_with_days": {
+    "louvain": [
+      {
+        "day": 1,
+        "f1": 0.40071802690141883
+      },
+      {
+        "day": 3,
+        "f1": 0.3986804239489015
+      },
+      {
+        "day": 5,
+        "f1": 0.39853306200943667
+      }
+    ],
+    "wcc": [
+      {
+        "day": 2,
+        "f1": 0.399377990430622
+      },
+      {
+        "day": 4,
+        "f1": 0.3976816356334429
+      }
+    ]
+  },
+  "dimension_history": [
+    {
+      "timestamp": "2026-03-02T08:09:27.041593",
+      "day": 1,
+      "modularity": 1.0,
+      "edge_weight_mean": 0.0,
+      "edge_weight_std": 0.0,
+      "cross_cluster_edge_ratio": 0.0,
+      "singleton_ratio": 0.0,
+      "avg_cluster_size": 1.0,
+      "giant_component_ratio": 0.0,
+      "edge_density": 0.0,
+      "total_nodes": 0,
+      "total_edges": 0,
+      "total_clusters": 0,
+      "modularity_delta": 0.0,
+      "cluster_churn_rate": 0.0,
+      "edge_churn_ratio": 0.0,
+      "org_modularity": 1.0,
+      "org_edge_weight_mean": 0.0,
+      "org_edge_weight_std": 0.0,
+      "org_cross_cluster_edge_ratio": 0.0,
+      "org_singleton_ratio": 0.0,
+      "org_avg_cluster_size": 1.0,
+      "org_giant_component_ratio": 0.0,
+      "org_edge_density": 0.0,
+      "org_total_nodes": 0,
+      "org_total_edges": 0,
+      "org_total_clusters": 0,
+      "org_modularity_delta": 0.0
+    },
+    {
+      "timestamp": "2026-03-02T08:10:31.927275",
+      "day": 2,
+      "modularity": 0.9998570305239831,
+      "edge_weight_mean": 0.9659598882204399,
+      "edge_weight_std": 0.07794901828970692,
+      "cross_cluster_edge_ratio": 7.14847380084352e-05,
+      "singleton_ratio": 0.8468402693274925,
+      "avg_cluster_size": 1.2854438765852776,
+      "giant_component_ratio": 0.0009466310452910364,
+      "edge_density": 1.2381186368765014e-05,
+      "total_nodes": 47537,
+      "total_edges": 13989,
+      "total_clusters": 36981,
+      "modularity_delta": -0.00014296947601688537,
+      "cluster_churn_rate": 0.0,
+      "edge_churn_ratio": 0.0,
+      "org_modularity": 1.0,
+      "org_edge_weight_mean": 0.9791540762310316,
+      "org_edge_weight_std": 0.07038069374445877,
+      "org_cross_cluster_edge_ratio": 0.0,
+      "org_singleton_ratio": 0.7758642206414577,
+      "org_avg_cluster_size": 1.344689878946712,
+      "org_giant_component_ratio": 0.0007424593967517402,
+      "org_edge_density": 7.28056759484141e-05,
+      "org_total_nodes": 10775,
+      "org_total_edges": 4226,
+      "org_total_clusters": 8013,
+      "org_modularity_delta": 0.0
+    },
+    {
+      "timestamp": "2026-03-02T08:10:38.784081",
+      "day": 3,
+      "modularity": 0.9998605494352252,
+      "edge_weight_mean": 0.9662395950882003,
+      "edge_weight_std": 0.07773816048026908,
+      "cross_cluster_edge_ratio": 6.972528238739367e-05,
+      "singleton_ratio": 0.8458928809937225,
+      "avg_cluster_size": 1.2885000667824207,
+      "giant_component_ratio": 0.0009329325178812066,
+      "edge_density": 1.2328894944048012e-05,
+      "total_nodes": 48235,
+      "total_edges": 14342,
+      "total_clusters": 37435,
+      "modularity_delta": 3.5189112420619395e-06,
+      "cluster_churn_rate": 0.013547342070387278,
+      "edge_churn_ratio": 0.0,
+      "org_modularity": 1.0,
+      "org_edge_weight_mean": 0.9792236598704643,
+      "org_edge_weight_std": 0.07049502538526334,
+      "org_cross_cluster_edge_ratio": 0.0,
+      "org_singleton_ratio": 0.7746113989637305,
+      "org_avg_cluster_size": 1.3485072785590921,
+      "org_giant_component_ratio": 0.0007318635074558595,
+      "org_edge_density": 7.273437648434833e-05,
+      "org_total_nodes": 10931,
+      "org_total_edges": 4345,
+      "org_total_clusters": 8106,
+      "org_modularity_delta": 0.0
+    },
+    {
+      "timestamp": "2026-03-02T08:10:47.067280",
+      "day": 4,
+      "modularity": 0.9995910020449897,
+      "edge_weight_mean": 0.9665614307825058,
+      "edge_weight_std": 0.07742994302480953,
+      "cross_cluster_edge_ratio": 0.00020449897750511248,
+      "singleton_ratio": 0.8455085081123862,
+      "avg_cluster_size": 1.2907795805302755,
+      "giant_component_ratio": 0.0008992989555868948,
+      "edge_density": 1.225665074756659e-05,
+      "total_nodes": 48927,
+      "total_edges": 14670,
+      "total_clusters": 37905,
+      "modularity_delta": -0.00026954739023543617,
+      "cluster_churn_rate": 0.01679278532186172,
+      "edge_churn_ratio": 0.0,
+      "org_modularity": 1.0,
+      "org_edge_weight_mean": 0.9789786727264044,
+      "org_edge_weight_std": 0.07059052778489718,
+      "org_cross_cluster_edge_ratio": 0.0,
+      "org_singleton_ratio": 0.7727992207475953,
+      "org_avg_cluster_size": 1.3530987458906623,
+      "org_giant_component_ratio": 0.0007198776208044632,
+      "org_edge_density": 7.252546764674196e-05,
+      "org_total_nodes": 11113,
+      "org_total_edges": 4478,
+      "org_total_clusters": 8213,
+      "org_modularity_delta": 0.0
+    },
+    {
+      "timestamp": "2026-03-02T08:10:53.925942",
+      "day": 5,
+      "modularity": 0.9994668799147007,
+      "edge_weight_mean": 0.9667519154250781,
+      "edge_weight_std": 0.07723943607379935,
+      "cross_cluster_edge_ratio": 0.0002665600426496068,
+      "singleton_ratio": 0.8448684862229869,
+      "avg_cluster_size": 1.2926148953364118,
+      "giant_component_ratio": 0.0008873472351066834,
+      "edge_density": 1.2206342286441913e-05,
+      "total_nodes": 49586,
+      "total_edges": 15006,
+      "total_clusters": 38361,
+      "modularity_delta": -0.0001241221302890061,
+      "cluster_churn_rate": 0.014123081325239643,
+      "edge_churn_ratio": 0.0,
+      "org_modularity": 1.0,
+      "org_edge_weight_mean": 0.9788680142054191,
+      "org_edge_weight_std": 0.07067266671752913,
+      "org_cross_cluster_edge_ratio": 0.0,
+      "org_singleton_ratio": 0.7712048192771085,
+      "org_avg_cluster_size": 1.35722891566265,
+      "org_giant_component_ratio": 0.0007101642254771416,
+      "org_edge_density": 7.234671952548118e-05,
+      "org_total_nodes": 11265,
+      "org_total_edges": 4590,
+      "org_total_clusters": 8300,
+      "org_modularity_delta": 0.0
+    }
+  ],
+  "correlations": {},
+  "rebuild_history": [],
+  "summary": {
+    "louvain_avg_f1": 0.39931050428658565,
+    "wcc_avg_f1": 0.39852981303203244,
+    "total_rebuilds": 0,
+    "helpful_rebuilds": 0,
+    "org_final_f1": 0.8549452716694607,
+    "org_avg_f1": 0.8550977650592059
+  }
+}

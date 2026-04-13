@@ -1,0 +1,47 @@
+{
+  "experiment_name": "SZ-test-400",
+  "strategy": "senzing_incremental",
+  "senzing_version": "4.2.0",
+  "start_time": "2026-03-13T07:38:22.535697",
+  "end_time": "2026-03-13T07:38:23.233124",
+  "summary": {
+    "total_duration_sec": 0.7,
+    "total_person_records": 400,
+    "days_processed": 30
+  },
+  "person_quality": {
+    "precision": 1.0,
+    "recall": 0.8736,
+    "f1": 0.9325,
+    "auc_f1": 0.9325,
+    "clusters": 334
+  },
+  "daily_results": [
+    {
+      "day": 0,
+      "timestamp": "2026-03-13T07:38:22.668209",
+      "records_added": 399,
+      "records_skipped": 1,
+      "total_records": 400,
+      "resolved_entities": 334,
+      "singleton_entities": 278,
+      "multi_record_entities": 56,
+      "precision": 1.0,
+      "recall": 0.8736,
+      "f1": 0.9325,
+      "expected_pairs": 87,
+      "predicted_pairs": 76,
+      "tp": 76,
+      "fp": 0,
+      "fn": 11,
+      "add_duration_sec": 0.5376911163330078,
+      "export_duration_sec": 0.02539682388305664,
+      "eval_duration_sec": 0.0009918212890625,
+      "total_duration_sec": 0.5648236274719238
+    }
+  ],
+  "config": {
+    "grpc_target": "localhost:8261",
+    "strategy": "senzing_incremental"
+  }
+}
