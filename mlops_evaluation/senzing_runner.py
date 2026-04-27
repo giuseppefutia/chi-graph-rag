@@ -139,6 +139,8 @@ class SenzingExperimentRunner:
         num_days: int = 30,
         grpc_target: str = "localhost:8261",
         max_records: Optional[int] = None,
+        person_dept_path: Optional[str] = None,
+        dept_data_path: Optional[str] = None,
     ):
         self.person_data_path = person_data_path
         self.org_data_path = org_data_path
@@ -148,6 +150,8 @@ class SenzingExperimentRunner:
         self.num_days = num_days
         self.grpc_target = grpc_target
         self.max_records = max_records
+        self.person_dept_path = person_dept_path
+        self.dept_data_path = dept_data_path
 
         self.pipeline: Optional[SenzingPipeline] = None
         self.report = SenzingExperimentReport(
@@ -166,6 +170,21 @@ class SenzingExperimentRunner:
         persons = pd.read_csv(self.person_data_path)
         orgs = pd.read_csv(self.org_data_path)
         org_names = orgs.set_index("RECORD_ID")["ORG_NAME"].to_dict()
+
+        # Load department lookup (RECORD_ID -> department name)
+        dept_lookup: Optional[Dict[str, str]] = None
+        if self.person_dept_path:
+            pd_df = pd.read_csv(self.person_dept_path)
+            dept_lookup = {}
+            # Column names vary: RECORD_ID or PERSON_RECORD_ID, DEPT_ID or DEPARTMENT_ID
+            rid_col = "PERSON_RECORD_ID" if "PERSON_RECORD_ID" in pd_df.columns else "RECORD_ID"
+            did_col = "DEPARTMENT_ID" if "DEPARTMENT_ID" in pd_df.columns else "DEPT_ID"
+            for _, row in pd_df.iterrows():
+                rid = row.get(rid_col)
+                did = row.get(did_col)
+                if pd.notna(rid) and pd.notna(did):
+                    dept_lookup[str(rid)] = str(did)
+            logger.info(f"Loaded department lookup: {len(dept_lookup)} record->dept mappings")
 
         if self.max_records:
             # Sample proportionally across days to preserve multi-day structure
@@ -208,7 +227,8 @@ class SenzingExperimentRunner:
 
         for day in days:
             day_result = self._process_day(
-                day, persons, org_names, gt_clusters, all_record_ids
+                day, persons, org_names, gt_clusters, all_record_ids,
+                dept_lookup=dept_lookup,
             )
             self.report.daily_results.append(day_result)
             logger.info(
@@ -252,6 +272,7 @@ class SenzingExperimentRunner:
         org_names: Dict[str, str],
         gt_clusters: Dict[str, list],
         all_record_ids: Set[str],
+        dept_lookup: Optional[Dict[str, str]] = None,
     ) -> SenzingDayResult:
         """Process one day: add records, export entities, evaluate."""
         result = SenzingDayResult(
@@ -262,7 +283,9 @@ class SenzingExperimentRunner:
         # 1. Add day's records
         day_records = persons[persons.BATCH_DAY == day]
         add_start = time.time()
-        add_result = self.pipeline.process_person_day(day_records, org_names)
+        add_result = self.pipeline.process_person_day(
+            day_records, org_names, dept_lookup=dept_lookup
+        )
         result.records_added = add_result["records_processed"]
         result.records_skipped = len(day_records) - add_result["records_processed"]
         result.add_duration_sec = time.time() - add_start
@@ -423,6 +446,16 @@ def main():
         default=None,
         help="Limit total records (for testing under license limit)",
     )
+    parser.add_argument(
+        "--person-dept-data",
+        default=None,
+        help="Path to person-department assignments CSV (RECORD_ID, DEPT_ID)",
+    )
+    parser.add_argument(
+        "--department-data",
+        default=None,
+        help="Path to departments CSV (DEPT_ID, DEPT_NAME)",
+    )
 
     args = parser.parse_args()
 
@@ -435,6 +468,8 @@ def main():
         num_days=args.num_days,
         grpc_target=args.grpc_target,
         max_records=args.max_records,
+        person_dept_path=args.person_dept_data,
+        dept_data_path=args.department_data,
     )
     runner.run()
 

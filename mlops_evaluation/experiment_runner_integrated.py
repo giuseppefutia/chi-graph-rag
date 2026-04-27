@@ -556,7 +556,13 @@ class IntegratedExperimentRunner:
                         from .smart_composite_engine import SmartCompositeEngine
                     except ImportError:
                         from smart_composite_engine import SmartCompositeEngine
-                    self.gim_adapter = SmartCompositeEngine(self.driver, self.config.neo4j_database, seed=self.config.seed)
+                    self.gim_adapter = SmartCompositeEngine(
+                        self.driver, self.config.neo4j_database, seed=self.config.seed,
+                        drift_threshold=getattr(self.config, 'drift_threshold', None),
+                        drift_lookback=getattr(self.config, 'drift_lookback', None),
+                        drift_cooldown=getattr(self.config, 'drift_cooldown', None),
+                        drift_min_day=getattr(self.config, 'drift_min_day', None),
+                    )
                     self.decision_engine = None
                     logging.info("SmartCompositeEngine initialized (Thompson Sampling)")
                 elif self.config.decision_engine_mode == 'gim':
@@ -1757,6 +1763,14 @@ def main():
                         help='Enable parallel rebuild simulation (blue-green KG deployment)')
     parser.add_argument('--rebuild-duration', type=int, default=3,
                         help='Simulated days per rebuild in parallel mode (K, default: 3)')
+    parser.add_argument('--drift-threshold', type=float, default=None,
+                        help='Smart engine: F1 drop threshold to trigger CT rebuild (default: 0.02 = 2pp)')
+    parser.add_argument('--drift-lookback', type=int, default=None,
+                        help='Smart engine: rolling window size (days) for F1 drop comparison (default: 5)')
+    parser.add_argument('--drift-cooldown', type=int, default=None,
+                        help='Smart engine: minimum days between rebuilds (default: 5)')
+    parser.add_argument('--drift-min-day', type=int, default=None,
+                        help='Smart engine: earliest day a rebuild can be triggered (default: 6)')
     args = parser.parse_args()
     
     experiment_name = args.experiment_name or f"integrated_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
@@ -1798,6 +1812,11 @@ def main():
         diff_employer_threshold=args.diff_employer_threshold,
         first_last_retrieval=args.first_last_retrieval,
     )
+    # Smart engine drift threshold overrides (optional)
+    config.drift_threshold = args.drift_threshold
+    config.drift_lookback  = args.drift_lookback
+    config.drift_cooldown  = args.drift_cooldown
+    config.drift_min_day   = args.drift_min_day
     runner = IntegratedExperimentRunner(config)
     report = runner.run()
     runner.save_report()

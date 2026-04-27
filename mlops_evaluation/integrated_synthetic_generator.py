@@ -1231,6 +1231,7 @@ class IntegratedSyntheticGenerator:
         # Stats
         name_collisions = 0
         employer_disambiguated = 0
+        same_employer_collisions = 0
         
         for i in range(num_people):
             entity_id = f"TRUE_PERSON_{i:06d}"
@@ -1246,21 +1247,30 @@ class IntegratedSyntheticGenerator:
             
             name_key = (canonical_first, canonical_last)
             
-            # Assign employer, avoiding orgs that already have this name
+            # Assign employer — realistic collision model calibrated from
+            # Chicago data: 38.7% of same-(first,last) collision groups share
+            # the same employer, 53.2% have different employers, 8.1% mixed/null.
+            # Previous version forced 0% same-employer collisions (bias).
+            SAME_EMPLOYER_COLLISION_RATE = 0.387  # from Chicago real data
             employer_id = None
             if random.random() < self.employer_coverage_rate and org_ids:
                 used_orgs = name_to_orgs.get(name_key, set())
-                
+
                 if used_orgs:
                     name_collisions += 1
-                    # Pick an org NOT already used by this name
-                    available_orgs = [oid for oid in org_ids if oid not in used_orgs]
-                    if available_orgs:
-                        employer_id = random.choice(available_orgs)
-                        employer_disambiguated += 1
+                    if random.random() < SAME_EMPLOYER_COLLISION_RATE:
+                        # Same-employer collision: pick an org already used by this name
+                        employer_id = random.choice(list(used_orgs))
+                        same_employer_collisions += 1
                     else:
-                        # All orgs exhausted for this name (very rare) — pick randomly
-                        employer_id = random.choice(org_ids)
+                        # Different-employer collision: pick an org NOT already used
+                        available_orgs = [oid for oid in org_ids if oid not in used_orgs]
+                        if available_orgs:
+                            employer_id = random.choice(available_orgs)
+                            employer_disambiguated += 1
+                        else:
+                            # All orgs exhausted for this name — pick randomly
+                            employer_id = random.choice(org_ids)
                 else:
                     employer_id = random.choice(org_ids)
                 
@@ -1294,6 +1304,7 @@ class IntegratedSyntheticGenerator:
         logging.info(f"  Name collision stats: {unique_names} unique (first,last) combos")
         logging.info(f"  Names with multiple entities: {colliding_names}")
         logging.info(f"  Name collisions resolved via employer: {employer_disambiguated}/{name_collisions}")
+        logging.info(f"  Same-employer collisions (not disambiguable): {same_employer_collisions}/{name_collisions}")
         
         # Log employer variant stats
         # Count how many true persons with multiple records got different org record IDs
@@ -1410,10 +1421,10 @@ class IntegratedSyntheticGenerator:
         # Day 0 gets majority of records
         for record in self.org_records:
             record.batch_day = 0 if random.random() < 0.7 else random.randint(1, num_days - 1)
-        
+
         for record in self.person_records:
             record.batch_day = 0 if random.random() < 0.7 else random.randint(1, num_days - 1)
-        
+
         for record in self.contract_records:
             record.batch_day = 0 if random.random() < 0.7 else random.randint(1, num_days - 1)
 

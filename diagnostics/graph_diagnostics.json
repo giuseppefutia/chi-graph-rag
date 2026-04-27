@@ -1,0 +1,2498 @@
+{
+  "metadata": {
+    "collected_at": "2026-02-26T06:27:26.540741",
+    "database": "chicago"
+  },
+  "people": {
+    "records": {
+      "by_source": {
+        "OWNERS": 326111,
+        "EMPLOYEES": 32400
+      },
+      "total": 358511
+    },
+    "entities": {
+      "total": 204893
+    },
+    "clustering": {
+      "count": 204893,
+      "sum": 358511,
+      "mean": 1.75,
+      "median": 1,
+      "min": 1,
+      "max": 36789,
+      "percentiles": {
+        "p10": 1,
+        "p25": 1,
+        "p50": 1,
+        "p75": 2,
+        "p90": 3,
+        "p95": 4,
+        "p99": 8
+      },
+      "histogram": {
+        "size_1": 152764,
+        "size_2": 30746,
+        "size_3": 10539,
+        "size_4_5": 6526,
+        "size_6_10": 3221,
+        "size_11_plus": 1097,
+        "percentages": {
+          "size_1": 0.7456,
+          "size_2": 0.1501,
+          "size_3": 0.0514,
+          "size_4_5": 0.0319,
+          "size_6_10": 0.0157,
+          "size_11_plus": 0.0054
+        }
+      },
+      "singleton_count": 152764,
+      "singleton_rate": 0.7456,
+      "large_cluster_sizes": {
+        "36789": 1,
+        "3427": 1,
+        "935": 1,
+        "318": 1,
+        "148": 1,
+        "118": 1,
+        "110": 1,
+        "104": 1,
+        "99": 1,
+        "93": 1,
+        "89": 1,
+        "81": 2,
+        "75": 1,
+        "72": 1,
+        "70": 1,
+        "67": 1,
+        "61": 1,
+        "60": 1,
+        "59": 2,
+        "56": 1
+      }
+    },
+    "names": {
+      "first_names": [
+        [
+          "MICHAEL",
+          5556
+        ],
+        [
+          "JOHN",
+          4974
+        ],
+        [
+          "ROBERT",
+          4170
+        ],
+        [
+          "JAMES",
+          3945
+        ],
+        [
+          "DAVID",
+          3760
+        ],
+        [
+          "JOSE",
+          2675
+        ],
+        [
+          "MARIA",
+          2661
+        ],
+        [
+          "JOSEPH",
+          2608
+        ],
+        [
+          "WILLIAM",
+          2542
+        ],
+        [
+          "THOMAS",
+          2417
+        ],
+        [
+          "RICHARD",
+          2345
+        ],
+        [
+          "DANIEL",
+          2290
+        ],
+        [
+          "MARK",
+          1953
+        ],
+        [
+          "ANTHONY",
+          1793
+        ],
+        [
+          "PAUL",
+          1495
+        ],
+        [
+          "GEORGE",
+          1464
+        ],
+        [
+          "KEVIN",
+          1452
+        ],
+        [
+          "BRIAN",
+          1405
+        ],
+        [
+          "CHRISTOPHER",
+          1399
+        ],
+        [
+          "PETER",
+          1386
+        ],
+        [
+          "JUAN",
+          1386
+        ],
+        [
+          "CHARLES",
+          1383
+        ],
+        [
+          "STEVEN",
+          1312
+        ],
+        [
+          "MARY",
+          1208
+        ],
+        [
+          "EDWARD",
+          1158
+        ],
+        [
+          "ANDREW",
+          1110
+        ],
+        [
+          "MATTHEW",
+          1069
+        ],
+        [
+          "KENNETH",
+          963
+        ],
+        [
+          "SCOTT",
+          950
+        ],
+        [
+          "JEFFREY",
+          948
+        ],
+        [
+          "TIMOTHY",
+          937
+        ],
+        [
+          "LUIS",
+          935
+        ],
+        [
+          "MOHAMMAD",
+          931
+        ],
+        [
+          "ERIC",
+          922
+        ],
+        [
+          "FRANK",
+          913
+        ],
+        [
+          "Michael",
+          884
+        ],
+        [
+          "PATRICK",
+          884
+        ],
+        [
+          "RONALD",
+          872
+        ],
+        [
+          "JENNIFER",
+          824
+        ],
+        [
+          "ELIZABETH",
+          821
+        ],
+        [
+          "STEPHEN",
+          809
+        ],
+        [
+          "GREGORY",
+          801
+        ],
+        [
+          "PATRICIA",
+          796
+        ],
+        [
+          "CARLOS",
+          769
+        ],
+        [
+          "DONALD",
+          756
+        ],
+        [
+          "JASON",
+          749
+        ],
+        [
+          "SUSAN",
+          718
+        ],
+        [
+          "MOHAMMED",
+          712
+        ],
+        [
+          "VICTOR",
+          701
+        ],
+        [
+          "MARTIN",
+          692
+        ]
+      ],
+      "last_names": [
+        [
+          "PATEL",
+          2154
+        ],
+        [
+          "JOHNSON",
+          1561
+        ],
+        [
+          "KIM",
+          1546
+        ],
+        [
+          "WILLIAMS",
+          1482
+        ],
+        [
+          "SMITH",
+          1475
+        ],
+        [
+          "GARCIA",
+          1392
+        ],
+        [
+          "RODRIGUEZ",
+          1264
+        ],
+        [
+          "HERNANDEZ",
+          1231
+        ],
+        [
+          "LEE",
+          1224
+        ],
+        [
+          "MARTINEZ",
+          1181
+        ],
+        [
+          "JONES",
+          1090
+        ],
+        [
+          "BROWN",
+          1087
+        ],
+        [
+          "GONZALEZ",
+          1034
+        ],
+        [
+          "PEREZ",
+          924
+        ],
+        [
+          "LOPEZ",
+          921
+        ],
+        [
+          "DAVIS",
+          818
+        ],
+        [
+          "JACKSON",
+          782
+        ],
+        [
+          "SANCHEZ",
+          736
+        ],
+        [
+          "NGUYEN",
+          698
+        ],
+        [
+          "RAMIREZ",
+          654
+        ],
+        [
+          "TORRES",
+          653
+        ],
+        [
+          "THOMAS",
+          648
+        ],
+        [
+          "HARRIS",
+          643
+        ],
+        [
+          "DIAZ",
+          638
+        ],
+        [
+          "MILLER",
+          623
+        ],
+        [
+          "KHAN",
+          600
+        ],
+        [
+          "WILSON",
+          566
+        ],
+        [
+          "CHEN",
+          543
+        ],
+        [
+          "TAYLOR",
+          536
+        ],
+        [
+          "ANDERSON",
+          533
+        ],
+        [
+          "FLORES",
+          532
+        ],
+        [
+          "ALI",
+          525
+        ],
+        [
+          "MOORE",
+          522
+        ],
+        [
+          "ROBINSON",
+          518
+        ],
+        [
+          "PARK",
+          498
+        ],
+        [
+          "RIVERA",
+          465
+        ],
+        [
+          "GOMEZ",
+          430
+        ],
+        [
+          "SHAH",
+          428
+        ],
+        [
+          "THOMPSON",
+          418
+        ],
+        [
+          "WHITE",
+          406
+        ],
+        [
+          "MARTIN",
+          405
+        ],
+        [
+          "AHMED",
+          404
+        ],
+        [
+          "WALKER",
+          398
+        ],
+        [
+          "MORALES",
+          387
+        ],
+        [
+          "REYES",
+          383
+        ],
+        [
+          "LEWIS",
+          380
+        ],
+        [
+          "GUTIERREZ",
+          365
+        ],
+        [
+          "ALVAREZ",
+          362
+        ],
+        [
+          "ORTIZ",
+          360
+        ],
+        [
+          "LI",
+          354
+        ]
+      ],
+      "middle_names": [
+        [
+          "A",
+          15477
+        ],
+        [
+          "M",
+          13218
+        ],
+        [
+          "J",
+          12228
+        ],
+        [
+          "L",
+          9171
+        ],
+        [
+          "R",
+          6684
+        ],
+        [
+          "D",
+          6385
+        ],
+        [
+          "E",
+          6384
+        ],
+        [
+          "S",
+          6146
+        ],
+        [
+          "C",
+          5758
+        ],
+        [
+          "P",
+          4138
+        ],
+        [
+          "T",
+          3712
+        ],
+        [
+          "G",
+          3514
+        ],
+        [
+          "H",
+          3462
+        ],
+        [
+          "B",
+          3353
+        ],
+        [
+          "W",
+          3097
+        ],
+        [
+          "K",
+          3073
+        ],
+        [
+          "F",
+          2937
+        ],
+        [
+          "N",
+          2371
+        ],
+        [
+          "V",
+          1407
+        ],
+        [
+          "I",
+          1341
+        ],
+        [
+          "A.",
+          1199
+        ],
+        [
+          "Y",
+          1013
+        ],
+        [
+          "O",
+          993
+        ],
+        [
+          "M.",
+          963
+        ],
+        [
+          "J.",
+          836
+        ],
+        [
+          "MARIE",
+          782
+        ],
+        [
+          "L.",
+          749
+        ],
+        [
+          "ANN",
+          738
+        ],
+        [
+          "R.",
+          559
+        ],
+        [
+          "E.",
+          525
+        ]
+      ]
+    },
+    "cross_source": {
+      "cross_source_entities": 5383,
+      "single_source_entities": 199510,
+      "cross_source_ratio": 0.0262722494179889
+    },
+    "algorithm_comparison": {
+      "properties_found": {
+        "componentId_wcc": true,
+        "louvain": true
+      },
+      "wcc": {
+        "count": 204893,
+        "sum": 358511,
+        "mean": 1.75,
+        "median": 1,
+        "min": 1,
+        "max": 36789,
+        "percentiles": {
+          "p10": 1,
+          "p25": 1,
+          "p50": 1,
+          "p75": 2,
+          "p90": 3,
+          "p95": 4,
+          "p99": 8
+        },
+        "histogram": {
+          "size_1": 152764,
+          "size_2": 30746,
+          "size_3": 10539,
+          "size_4_5": 6526,
+          "size_6_10": 3221,
+          "size_11_plus": 1097,
+          "percentages": {
+            "size_1": 0.7456,
+            "size_2": 0.1501,
+            "size_3": 0.0514,
+            "size_4_5": 0.0319,
+            "size_6_10": 0.0157,
+            "size_11_plus": 0.0054
+          }
+        },
+        "singleton_count": 152764,
+        "singleton_rate": 0.7456,
+        "large_cluster_sizes": {
+          "36789": 1,
+          "3427": 1,
+          "935": 1,
+          "318": 1,
+          "148": 1,
+          "118": 1,
+          "110": 1,
+          "104": 1,
+          "99": 1,
+          "93": 1,
+          "89": 1,
+          "81": 2,
+          "75": 1,
+          "72": 1,
+          "70": 1,
+          "67": 1,
+          "61": 1,
+          "60": 1,
+          "59": 2,
+          "56": 1
+        },
+        "cluster_count": 204893
+      },
+      "louvain": {
+        "count": 61072,
+        "sum": 205747,
+        "mean": 3.369,
+        "median": 2,
+        "min": 2,
+        "max": 234,
+        "percentiles": {
+          "p10": 2,
+          "p25": 2,
+          "p50": 2,
+          "p75": 3,
+          "p90": 5,
+          "p95": 8,
+          "p99": 17
+        },
+        "histogram": {
+          "size_1": 0,
+          "size_2": 34447,
+          "size_3": 12560,
+          "size_4_5": 8106,
+          "size_6_10": 4294,
+          "size_11_plus": 1665,
+          "percentages": {
+            "size_1": 0.0,
+            "size_2": 0.564,
+            "size_3": 0.2057,
+            "size_4_5": 0.1327,
+            "size_6_10": 0.0703,
+            "size_11_plus": 0.0273
+          }
+        },
+        "singleton_count": 0,
+        "singleton_rate": 0.0,
+        "large_cluster_sizes": {
+          "234": 1,
+          "183": 1,
+          "162": 1,
+          "160": 1,
+          "148": 1,
+          "124": 1,
+          "117": 1,
+          "111": 1,
+          "109": 1,
+          "104": 1,
+          "95": 1,
+          "93": 1,
+          "92": 1,
+          "89": 2,
+          "88": 1,
+          "86": 1,
+          "85": 2,
+          "82": 1,
+          "81": 1,
+          "80": 1
+        },
+        "cluster_count": 61072
+      },
+      "fragmentation": {
+        "total_wcc_components": 52129,
+        "wcc_components_with_multiple_louvain": 2353,
+        "fragmentation_rate": 0.0451,
+        "louvain_per_wcc": {
+          "count": 52129,
+          "sum": 61072,
+          "mean": 1.172,
+          "median": 1,
+          "min": 1,
+          "max": 5098,
+          "percentiles": {
+            "p10": 1,
+            "p25": 1,
+            "p50": 1,
+            "p75": 1,
+            "p90": 1,
+            "p95": 1,
+            "p99": 2
+          },
+          "histogram": {
+            "size_1": 49776,
+            "size_2": 1842,
+            "size_3": 313,
+            "size_4_5": 138,
+            "size_6_10": 45,
+            "size_11_plus": 15,
+            "percentages": {
+              "size_1": 0.9549,
+              "size_2": 0.0353,
+              "size_3": 0.006,
+              "size_4_5": 0.0026,
+              "size_6_10": 0.0009,
+              "size_11_plus": 0.0003
+            }
+          },
+          "singleton_count": 49776,
+          "singleton_rate": 0.9549,
+          "large_cluster_sizes": {
+            "5098": 1,
+            "355": 1,
+            "72": 1,
+            "56": 1,
+            "25": 1,
+            "21": 2,
+            "19": 1,
+            "17": 1,
+            "15": 1,
+            "13": 2,
+            "12": 1,
+            "11": 2,
+            "10": 2,
+            "9": 4,
+            "8": 9,
+            "7": 12,
+            "6": 18
+          }
+        }
+      },
+      "top_fragmented_components": [
+        {
+          "wcc_component": 14,
+          "wcc_size": 36789,
+          "louvain_communities": 5098
+        },
+        {
+          "wcc_component": 134,
+          "wcc_size": 3427,
+          "louvain_communities": 355
+        },
+        {
+          "wcc_component": 23,
+          "wcc_size": 935,
+          "louvain_communities": 72
+        },
+        {
+          "wcc_component": 427,
+          "wcc_size": 318,
+          "louvain_communities": 56
+        },
+        {
+          "wcc_component": 2592,
+          "wcc_size": 118,
+          "louvain_communities": 21
+        },
+        {
+          "wcc_component": 3671,
+          "wcc_size": 110,
+          "louvain_communities": 21
+        },
+        {
+          "wcc_component": 374,
+          "wcc_size": 104,
+          "louvain_communities": 25
+        },
+        {
+          "wcc_component": 4162,
+          "wcc_size": 99,
+          "louvain_communities": 11
+        },
+        {
+          "wcc_component": 1170,
+          "wcc_size": 81,
+          "louvain_communities": 19
+        },
+        {
+          "wcc_component": 7357,
+          "wcc_size": 81,
+          "louvain_communities": 12
+        }
+      ],
+      "resolution_alignment": {
+        "multi_record_entities": 52129,
+        "wcc_pure_rate": 1.0,
+        "louvain_pure_rate": 0.9549,
+        "both_pure_rate": 0.9549,
+        "wcc_pure": 52129,
+        "louvain_pure": 49776
+      }
+    },
+    "null_rates": {
+      "firstName": 0.0274691710993526,
+      "middleName": 0.542742063702369,
+      "lastName": 0.028093977590645754,
+      "fullName": 0.027438488637726598,
+      "employerId": 0.09037379606204551,
+      "title": 0.00010041532895782835,
+      "source": 0.0
+    },
+    "titles": [
+      [
+        "PRESIDENT",
+        89623
+      ],
+      [
+        "SECRETARY",
+        68467
+      ],
+      [
+        "SOLE PROPRIETOR",
+        41877
+      ],
+      [
+        "MANAGING MEMBER",
+        28484
+      ],
+      [
+        "INDIVIDUAL",
+        17795
+      ],
+      [
+        "OTHER",
+        16728
+      ],
+      [
+        "MEMBER",
+        15616
+      ],
+      [
+        "VICE PRESIDENT",
+        9835
+      ],
+      [
+        "SHAREHOLDER",
+        9602
+      ],
+      [
+        "PARTNER",
+        8507
+      ],
+      [
+        "POLICE OFFICER",
+        7940
+      ],
+      [
+        "MANAGER",
+        7607
+      ],
+      [
+        "TREASURER",
+        3872
+      ],
+      [
+        "PRINCIPAL OFFICER",
+        2453
+      ],
+      [
+        "DIRECTOR",
+        1767
+      ],
+      [
+        "FIREFIGHTER-EMT",
+        1653
+      ],
+      [
+        "CEO",
+        1406
+      ],
+      [
+        "SERGEANT",
+        1342
+      ],
+      [
+        "POLICE OFFICER (ASSIGNED AS DETECTIVE)",
+        1150
+      ],
+      [
+        "POOL MOTOR TRUCK DRIVER",
+        966
+      ],
+      [
+        "MOTOR TRUCK DRIVER",
+        955
+      ],
+      [
+        "SANITATION LABORER",
+        640
+      ],
+      [
+        "ASST. SECRETARY",
+        523
+      ],
+      [
+        "FIREFIGHTER-EMT (RECRUIT)",
+        505
+      ],
+      [
+        "SPOUSE",
+        495
+      ],
+      [
+        "LIEUTENANT-EMT",
+        461
+      ],
+      [
+        "CONSTRUCTION LABORER",
+        445
+      ],
+      [
+        "EXECUTIVE DIRECTOR",
+        441
+      ],
+      [
+        "GENERAL PARTNER",
+        407
+      ],
+      [
+        "FIRE ENGINEER-EMT",
+        404
+      ]
+    ]
+  },
+  "organizations": {
+    "records": {
+      "Organization": 50585,
+      "OrganizationGroup": 50281
+    },
+    "entities": {
+      "total": 50281
+    },
+    "clustering": {
+      "count": 50281,
+      "sum": 50585,
+      "mean": 1.006,
+      "median": 1,
+      "min": 1,
+      "max": 8,
+      "percentiles": {
+        "p10": 1,
+        "p25": 1,
+        "p50": 1,
+        "p75": 1,
+        "p90": 1,
+        "p95": 1,
+        "p99": 1
+      },
+      "histogram": {
+        "size_1": 49998,
+        "size_2": 273,
+        "size_3": 6,
+        "size_4_5": 2,
+        "size_6_10": 2,
+        "size_11_plus": 0,
+        "percentages": {
+          "size_1": 0.9944,
+          "size_2": 0.0054,
+          "size_3": 0.0001,
+          "size_4_5": 0.0,
+          "size_6_10": 0.0,
+          "size_11_plus": 0.0
+        }
+      },
+      "singleton_count": 49998,
+      "singleton_rate": 0.9944,
+      "large_cluster_sizes": {
+        "8": 1,
+        "6": 1
+      }
+    },
+    "names": {
+      "Organization_name": [
+        [
+          "CATHOLIC BISHOP OF CHICAGO",
+          4
+        ],
+        [
+          "THE CATHOLIC BISHOP OF CHICAGO",
+          4
+        ],
+        [
+          "PUERTO RICAN CULTURAL CENTER",
+          4
+        ],
+        [
+          "LYRIC OPERA OF CHICAGO",
+          3
+        ],
+        [
+          "TREND Community Development Corporation",
+          3
+        ],
+        [
+          "PUPSTARS PET CARE LLC",
+          3
+        ],
+        [
+          "ALLIANCECHICAGO",
+          3
+        ],
+        [
+          "Top Box Foods",
+          3
+        ],
+        [
+          "UPTOWN UNITED",
+          3
+        ],
+        [
+          "EX3 LABS, LLC",
+          3
+        ],
+        [
+          "SKYLINE MANAGEMENT GROUP O'HARE",
+          3
+        ],
+        [
+          "SDI PRESENCE LLC",
+          3
+        ],
+        [
+          "Isabel Fierro LLC",
+          3
+        ],
+        [
+          "345 ART GALLERY LLC",
+          3
+        ],
+        [
+          "ANN & ROBERT H. LURIE CHILDREN'S HOSPITAL OF CHICAGO",
+          3
+        ],
+        [
+          "ASIAN HUMAN SERVICES, INC.",
+          3
+        ],
+        [
+          "GREATER CHICAGO FOOD DEPOSITORY",
+          3
+        ],
+        [
+          "CAROLE ROBERTSON CENTER FOR LEARNING",
+          3
+        ],
+        [
+          "MUDDY WATERS MOJO MUSEUM",
+          3
+        ],
+        [
+          "NORWOOD SENIORS NETWORK ASSOCIATION",
+          3
+        ],
+        [
+          "RUSH UNIVERSITY MEDICAL CENTER",
+          3
+        ],
+        [
+          "VERIZON WIRELESS",
+          3
+        ],
+        [
+          "T & N CHICAGO, INC.",
+          3
+        ],
+        [
+          "CHICAGO DANCEMAKERS FORUM",
+          3
+        ],
+        [
+          "NORTHWESTERN UNIVERSITY SETTLEMENT ASSOCIATION",
+          3
+        ],
+        [
+          "SIX CORNERS CHAMBER OF COMMERCE",
+          3
+        ],
+        [
+          "ABM INDUSTRY GROUPS, LLC",
+          3
+        ],
+        [
+          "NORTHALSTED AREA MERCHANTS ASSOCIATION",
+          3
+        ],
+        [
+          "REDTWIST THEATRE",
+          3
+        ],
+        [
+          "LESTER & ROSALIE ANIXTER CENTER",
+          3
+        ]
+      ],
+      "OrganizationGroup_name": [
+        [
+          "CATHOLIC BISHOP OF CHICAGO",
+          4
+        ],
+        [
+          "THE CATHOLIC BISHOP OF CHICAGO",
+          4
+        ],
+        [
+          "PUERTO RICAN CULTURAL CENTER",
+          4
+        ],
+        [
+          "REDTWIST THEATRE",
+          3
+        ],
+        [
+          "SDI PRESENCE LLC",
+          3
+        ],
+        [
+          "OSCAR MUNOZ",
+          3
+        ],
+        [
+          "CHICAGO DANCEMAKERS FORUM",
+          3
+        ],
+        [
+          "MUDDY WATERS MOJO MUSEUM",
+          3
+        ],
+        [
+          "EX3 LABS, LLC",
+          3
+        ],
+        [
+          "T & N CHICAGO, INC.",
+          3
+        ],
+        [
+          "NORTHWESTERN UNIVERSITY SETTLEMENT ASSOCIATION",
+          3
+        ],
+        [
+          "Isabel Fierro LLC",
+          3
+        ],
+        [
+          "LVL UP COFFEE LLC",
+          3
+        ],
+        [
+          "OPERATION HOPE, INC.",
+          3
+        ],
+        [
+          "ANN & ROBERT H. LURIE CHILDREN'S HOSPITAL OF CHICAGO",
+          3
+        ],
+        [
+          "ASIAN HUMAN SERVICES, INC.",
+          3
+        ],
+        [
+          "CAROLE ROBERTSON CENTER FOR LEARNING",
+          3
+        ],
+        [
+          "Top Box Foods",
+          3
+        ],
+        [
+          "NORWOOD SENIORS NETWORK ASSOCIATION",
+          3
+        ],
+        [
+          "VERIZON WIRELESS",
+          3
+        ],
+        [
+          "ALLIANCECHICAGO",
+          3
+        ],
+        [
+          "LESTER & ROSALIE ANIXTER CENTER",
+          3
+        ],
+        [
+          "SKYLINE MANAGEMENT GROUP O'HARE",
+          3
+        ],
+        [
+          "SIX CORNERS CHAMBER OF COMMERCE",
+          3
+        ],
+        [
+          "TREND Community Development Corporation",
+          3
+        ],
+        [
+          "ABM INDUSTRY GROUPS, LLC",
+          3
+        ],
+        [
+          "345 ART GALLERY LLC",
+          3
+        ],
+        [
+          "PUPSTARS PET CARE LLC",
+          3
+        ],
+        [
+          "APTIM GOVERNMENT SOLUTIONS, LLC",
+          3
+        ],
+        [
+          "JOSE JIMENEZ",
+          3
+        ]
+      ]
+    },
+    "algorithm_comparison": {
+      "properties_found": {
+        "componentId_wcc": true,
+        "louvain": false
+      },
+      "wcc": {
+        "count": 50281,
+        "sum": 50585,
+        "mean": 1.006,
+        "median": 1,
+        "min": 1,
+        "max": 8,
+        "percentiles": {
+          "p10": 1,
+          "p25": 1,
+          "p50": 1,
+          "p75": 1,
+          "p90": 1,
+          "p95": 1,
+          "p99": 1
+        },
+        "histogram": {
+          "size_1": 49998,
+          "size_2": 273,
+          "size_3": 6,
+          "size_4_5": 2,
+          "size_6_10": 2,
+          "size_11_plus": 0,
+          "percentages": {
+            "size_1": 0.9944,
+            "size_2": 0.0054,
+            "size_3": 0.0001,
+            "size_4_5": 0.0,
+            "size_6_10": 0.0,
+            "size_11_plus": 0.0
+          }
+        },
+        "singleton_count": 49998,
+        "singleton_rate": 0.9944,
+        "large_cluster_sizes": {
+          "8": 1,
+          "6": 1
+        },
+        "cluster_count": 50281
+      }
+    },
+    "null_rates": {
+      "name": 0.0,
+      "source": 0.0,
+      "componentId": 0.0,
+      "addresses": 0.0,
+      "addressCities": 0.0,
+      "addressStates": 0.0
+    }
+  },
+  "contracts": {
+    "records": {
+      "Contract": 87452,
+      "ContractRecord": 182990
+    },
+    "vendors": {
+      "unique_count": 13902,
+      "contracts_per_vendor": {
+        "count": 13902,
+        "sum": 188712,
+        "mean": 13.574,
+        "median": 2,
+        "min": 1,
+        "max": 1917,
+        "percentiles": {
+          "p10": 1,
+          "p25": 1,
+          "p50": 2,
+          "p75": 7,
+          "p90": 23,
+          "p95": 48,
+          "p99": 222
+        },
+        "histogram": {
+          "size_1": 5184,
+          "size_2": 2118,
+          "size_3": 1214,
+          "size_4_5": 1290,
+          "size_6_10": 1506,
+          "size_11_plus": 2590,
+          "percentages": {
+            "size_1": 0.3729,
+            "size_2": 0.1524,
+            "size_3": 0.0873,
+            "size_4_5": 0.0928,
+            "size_6_10": 0.1083,
+            "size_11_plus": 0.1863
+          }
+        },
+        "singleton_count": 5184,
+        "singleton_rate": 0.3729,
+        "large_cluster_sizes": {
+          "1917": 1,
+          "1747": 1,
+          "1731": 1,
+          "1434": 1,
+          "1126": 1,
+          "1076": 1,
+          "1066": 1,
+          "1048": 1,
+          "1015": 1,
+          "983": 1,
+          "966": 1,
+          "952": 1,
+          "828": 1,
+          "820": 1,
+          "819": 1,
+          "813": 1,
+          "807": 1,
+          "732": 1,
+          "714": 1,
+          "710": 1
+        }
+      },
+      "top_names": [
+        [
+          "CHICAGO UNITED INDUSTRIES, LIMITED",
+          2139
+        ],
+        [
+          "WALSH CONSTRUCTION COMPANY OF ILL",
+          1747
+        ],
+        [
+          "F.H. PASCHEN, S.N. NIELSEN & ASSOCIATES, LLC",
+          1731
+        ],
+        [
+          "DELTA DEMOLITION, INC",
+          1434
+        ],
+        [
+          "WALSH CONSTRUCTION COMPANY II, LLC.",
+          1126
+        ],
+        [
+          "BIGANE PAVING COMPANY",
+          1076
+        ],
+        [
+          "CAPITOL CEMENT CO INC",
+          1066
+        ],
+        [
+          "SUMIT CONSTRUCTION CO., INC.",
+          1048
+        ],
+        [
+          "F.H. PASCHEN S.N. NIELSEN & ASSOCIATES, LLC",
+          1015
+        ],
+        [
+          "CENTERS FOR NEW HORIZONS 01",
+          983
+        ],
+        [
+          "M.Q. SEWER & WATER CONTRACTORS",
+          966
+        ],
+        [
+          "METROPOLITAN FAMILY SERVICE",
+          952
+        ],
+        [
+          "BOYS & GIRLS CLUBS OF CHICAGO",
+          902
+        ],
+        [
+          "PAN-OCEANIC ENGINEERING CO INC",
+          828
+        ],
+        [
+          "CATHOLIC CHARITIES OF THE ARCHDIOCESE OF CHICAGO",
+          820
+        ],
+        [
+          "MCDONAGH DEMOLITION, INC.",
+          819
+        ],
+        [
+          "G & V CONSTRUCTION CO INC",
+          813
+        ],
+        [
+          "WALSH/T J LAMBRECHT JV",
+          732
+        ],
+        [
+          "MIDPACK CORPORATION",
+          714
+        ],
+        [
+          "CHICAGO YOUTH CENTERS",
+          710
+        ],
+        [
+          "JOE F. DE CICCO",
+          697
+        ],
+        [
+          "SALVATION ARMY FAMILY & COMMUNITY SERVICES",
+          677
+        ],
+        [
+          "B & L DISTRIBUTORS, INC.",
+          661
+        ],
+        [
+          "F.H. PASCHEN/S.N. NIELSEN, INC",
+          655
+        ],
+        [
+          "UNITED DEMOLITION INC",
+          598
+        ],
+        [
+          "BONDS & ASSOCIATES, INC.SEAL",
+          596
+        ],
+        [
+          "HEARTLAND HUMAN CARE SERVICES, INC.",
+          592
+        ],
+        [
+          "ALDRIDGE ELECTRIC INC",
+          571
+        ],
+        [
+          "K-FIVE CONSTRUCTION CORP.",
+          564
+        ],
+        [
+          "BOARD OF TRUSTEES OF THE UNIVERSITY OF ILLINOIS",
+          563
+        ]
+      ]
+    },
+    "departments": {
+      "distribution": []
+    },
+    "contract_types": {
+      "distribution": []
+    }
+  },
+  "licenses": {
+    "records": {
+      "total": 53686
+    },
+    "organizations": {
+      "unique_count": 36683,
+      "licenses_per_org": {
+        "count": 36683,
+        "sum": 53686,
+        "mean": 1.464,
+        "median": 1,
+        "min": 1,
+        "max": 207,
+        "percentiles": {
+          "p10": 1,
+          "p25": 1,
+          "p50": 1,
+          "p75": 1,
+          "p90": 2,
+          "p95": 3,
+          "p99": 6
+        },
+        "histogram": {
+          "size_1": 29095,
+          "size_2": 4499,
+          "size_3": 1864,
+          "size_4_5": 756,
+          "size_6_10": 304,
+          "size_11_plus": 165,
+          "percentages": {
+            "size_1": 0.7931,
+            "size_2": 0.1226,
+            "size_3": 0.0508,
+            "size_4_5": 0.0206,
+            "size_6_10": 0.0083,
+            "size_11_plus": 0.0045
+          }
+        },
+        "singleton_count": 29095,
+        "singleton_rate": 0.7931,
+        "large_cluster_sizes": {
+          "207": 1,
+          "168": 1,
+          "131": 1,
+          "126": 1,
+          "119": 1,
+          "112": 1,
+          "99": 1,
+          "85": 1,
+          "79": 1,
+          "76": 1,
+          "72": 1,
+          "69": 1,
+          "60": 1,
+          "59": 1,
+          "55": 1,
+          "54": 1,
+          "53": 1,
+          "49": 2,
+          "48": 1,
+          "47": 1
+        }
+      }
+    },
+    "license_types": {
+      "distribution": [
+        [
+          "Limited Business License",
+          16561
+        ],
+        [
+          "Retail Food Establishment",
+          11215
+        ],
+        [
+          "Regulated Business License",
+          7861
+        ],
+        [
+          "Consumption on Premises - Incidental Activity",
+          2840
+        ],
+        [
+          "Tobacco",
+          1902
+        ],
+        [
+          "Motor Vehicle Services License",
+          1519
+        ],
+        [
+          "Peddler License",
+          1379
+        ],
+        [
+          "Package Goods",
+          1093
+        ],
+        [
+          "Children's Services Facility License",
+          838
+        ],
+        [
+          "Pharmaceutical Representative",
+          810
+        ],
+        [
+          "Tavern",
+          767
+        ],
+        [
+          "Public Place of Amusement",
+          751
+        ],
+        [
+          "Shared Kitchen User (Long Term)",
+          746
+        ],
+        [
+          "Outdoor Patio",
+          722
+        ],
+        [
+          "Manufacturing Establishments",
+          647
+        ],
+        [
+          "Commercial Garage",
+          602
+        ],
+        [
+          "Filling Station",
+          431
+        ],
+        [
+          "Wholesale Food Establishment",
+          418
+        ],
+        [
+          "Animal Care License",
+          393
+        ],
+        [
+          "Raffles",
+          270
+        ],
+        [
+          "Caterer's Liquor License",
+          267
+        ],
+        [
+          "Valet Parking Operator",
+          231
+        ],
+        [
+          "Shared Housing Unit Operator",
+          221
+        ],
+        [
+          "Secondhand Dealer",
+          186
+        ],
+        [
+          "Mobile Food License",
+          161
+        ],
+        [
+          "Late Hour",
+          123
+        ],
+        [
+          "Food - Shared Kitchen - Supplemental",
+          110
+        ],
+        [
+          "Special Event Food",
+          87
+        ],
+        [
+          "Towing - Tow Truck",
+          84
+        ],
+        [
+          "Public Place of Amusement (PAV)",
+          58
+        ],
+        [
+          "Not-For-Profit Club",
+          57
+        ],
+        [
+          "Music and Dance",
+          47
+        ],
+        [
+          "Pawnbroker",
+          47
+        ],
+        [
+          "Explosives",
+          33
+        ],
+        [
+          "Commercial Passenger Vessel",
+          31
+        ],
+        [
+          "Towing - Storage Lot",
+          28
+        ],
+        [
+          "Food - Shared Kitchen",
+          20
+        ],
+        [
+          "Private Booting Registration",
+          18
+        ],
+        [
+          "Affiliation",
+          18
+        ],
+        [
+          "Pop-Up Retail User",
+          13
+        ],
+        [
+          "Wrigley Field",
+          13
+        ],
+        [
+          "Secondary Sports License",
+          10
+        ],
+        [
+          "Primary Sports License",
+          9
+        ],
+        [
+          "License Manager",
+          9
+        ],
+        [
+          "Pop-Up Establishment Host - Tier II",
+          8
+        ],
+        [
+          "Heliports",
+          7
+        ],
+        [
+          "Transportation Network Provider",
+          5
+        ],
+        [
+          "Bicycle Messenger Service",
+          3
+        ],
+        [
+          "Short Term Residential Rental Intermediary",
+          3
+        ],
+        [
+          "Emerging Business",
+          2
+        ]
+      ]
+    }
+  },
+  "cross_entity": {
+    "person_to_org": {
+      "records_with_employer": 326111,
+      "unique_employers_referenced": 194168,
+      "total_person_records": 358511,
+      "employer_coverage_rate": 0.9096262039379545,
+      "explicit_relationships": {
+        "total": 59149,
+        "unique_people": 44200,
+        "unique_orgs": 36683
+      }
+    },
+    "contract_to_org": {
+      "total_relationships": 188712,
+      "contract_records_linked": 182990,
+      "orgs_linked": 13902
+    },
+    "license_to_org": {
+      "total_relationships": 53686,
+      "licenses_linked": 53686,
+      "orgs_linked": 36683
+    },
+    "org_source_overlap": {
+      "contract_vendor_groups": 13756,
+      "license_org_groups": 36618,
+      "org_groups_in_both": 93,
+      "overlap_rate_contracts": 0.006760686246001744,
+      "overlap_rate_licenses": 0.0025397345567753564
+    }
+  },
+  "graph_structure": {
+    "node_counts": {
+      "RecordProcessed": 399257,
+      "PersonRecord": 358511,
+      "Person": 204893,
+      "ContractRecord": 182990,
+      "Contract": 87452,
+      "LicenseRecord": 53686,
+      "Address": 52765,
+      "Organization": 50585,
+      "OrganizationGroup": 50281,
+      "Department": 77,
+      "LicenseType": 59,
+      "DepartmentGroup": 58,
+      "ContractType": 56,
+      "ProcurementType": 16
+    },
+    "relationship_counts": {
+      "IS_SIMILAR_TO": 702774,
+      "RECORD_RESOLVED_TO": 358511,
+      "HAS_VENDOR": 188712,
+      "HAS_PROCUREMENT_TYPE": 188372,
+      "INCLUDED_IN_CONTRACT": 182990,
+      "HAS_CONTRACT_TYPE": 95300,
+      "ASSIGNS_CONTRACT": 90134,
+      "WORKS_FOR_ORG": 59149,
+      "HAS_ADDRESS": 57125,
+      "HAS_LICENSE_TYPE": 53686,
+      "ORG_HAS_LICENSE": 53686,
+      "BELONGS_TO_ORG_GROUP": 50662,
+      "WORKS_FOR_DEPARTMENT": 32400
+    }
+  },
+  "sanity_checks": {
+    "warnings": [
+      "WCC CHARACTERISTIC: 20 Person clusters with >50 records (largest: 36,789). Common with high-frequency names in WCC-based resolution.",
+      "DATA QUALITY: 15+ first names have case variations (e.g., MICHAEL vs Michael) -- consider normalizing before ER"
+    ],
+    "person_wcc_large_clusters": {
+      "count": 20,
+      "total_records_absorbed": 42856,
+      "top_clusters": [
+        {
+          "name": "Li Ji",
+          "size": 36789
+        },
+        {
+          "name": "Ali Ali",
+          "size": 3427
+        },
+        {
+          "name": "R Patel",
+          "size": 935
+        },
+        {
+          "name": "Kathleen",
+          "size": 318
+        },
+        {
+          "name": "Business Owner",
+          "size": 148
+        },
+        {
+          "name": "Lerman",
+          "size": 118
+        },
+        {
+          "name": "Kenneth Schultz",
+          "size": 110
+        },
+        {
+          "name": "John Walden",
+          "size": 104
+        },
+        {
+          "name": "Mark Allen",
+          "size": 99
+        },
+        {
+          "name": "Irving Barr",
+          "size": 93
+        },
+        {
+          "name": "Barlomiej Przjemski",
+          "size": 89
+        },
+        {
+          "name": "Elroy Scott",
+          "size": 81
+        },
+        {
+          "name": "Paul Krug",
+          "size": 81
+        },
+        {
+          "name": "Ali Salem",
+          "size": 75
+        },
+        {
+          "name": "Steve Kriter",
+          "size": 72
+        },
+        {
+          "name": "Paul Martin",
+          "size": 70
+        },
+        {
+          "name": "Mattie Ross",
+          "size": 67
+        },
+        {
+          "name": "Sanjeev Khatau",
+          "size": 61
+        },
+        {
+          "name": "Karim Khoja",
+          "size": 60
+        },
+        {
+          "name": "Andrew Ruttgers",
+          "size": 59
+        }
+      ]
+    },
+    "name_case_variations": {
+      "count": 15,
+      "examples": [
+        {
+          "normalized": "LATOYA",
+          "variants": [
+            "Latoya",
+            "LATOYA",
+            "LaToya",
+            "latoya",
+            "LaTOYA"
+          ]
+        },
+        {
+          "normalized": "LEROY",
+          "variants": [
+            "LEROY",
+            "Leroy",
+            "leroy",
+            "LeROY",
+            "LeRoy"
+          ]
+        },
+        {
+          "normalized": "DANIEL",
+          "variants": [
+            "DANIEL",
+            "Daniel",
+            "daniel",
+            "dANIEL"
+          ]
+        },
+        {
+          "normalized": "CHRIS",
+          "variants": [
+            "CHRIS",
+            "Chris",
+            "chris",
+            "cHRIS"
+          ]
+        },
+        {
+          "normalized": "TIMOTHY",
+          "variants": [
+            "Timothy",
+            "TIMOTHY",
+            "TImothy",
+            "timothy"
+          ]
+        },
+        {
+          "normalized": "EDWARD",
+          "variants": [
+            "EDWARD",
+            "Edward",
+            "edward",
+            "EDward"
+          ]
+        },
+        {
+          "normalized": "PETER",
+          "variants": [
+            "Peter",
+            "PETER",
+            "peter",
+            "PEter"
+          ]
+        },
+        {
+          "normalized": "JESUS",
+          "variants": [
+            "JESUS",
+            "Jesus",
+            "jesus",
+            "JESUs"
+          ]
+        },
+        {
+          "normalized": "WILLIAM",
+          "variants": [
+            "WILLIAM",
+            "William",
+            "william",
+            "wILLIAM"
+          ]
+        },
+        {
+          "normalized": "SUSAN",
+          "variants": [
+            "Susan",
+            "SUSAN",
+            "SUsan",
+            "susan"
+          ]
+        }
+      ]
+    },
+    "multi_vendor_contracts": {
+      "count": 5628,
+      "max_vendors_per_contract": 3
+    }
+  },
+  "entity_resolution": {
+    "cluster_size_stats": {
+      "count": 204893,
+      "mean": 1.75,
+      "median": 1,
+      "max": 36789,
+      "singleton_rate": 0.7456,
+      "percentiles": {
+        "p10": 1,
+        "p25": 1,
+        "p50": 1,
+        "p75": 2,
+        "p90": 3,
+        "p95": 4,
+        "p99": 8
+      },
+      "histogram": {
+        "size_1": 152764,
+        "size_2": 30746,
+        "size_3": 10539,
+        "size_4_5": 6526,
+        "size_6_10": 3221,
+        "size_11_plus": 1097,
+        "percentages": {
+          "size_1": 0.7456,
+          "size_2": 0.1501,
+          "size_3": 0.0514,
+          "size_4_5": 0.0319,
+          "size_6_10": 0.0157,
+          "size_11_plus": 0.0054
+        }
+      }
+    },
+    "common_names": {
+      "first_names": [
+        [
+          "MICHAEL",
+          5556
+        ],
+        [
+          "JOHN",
+          4974
+        ],
+        [
+          "ROBERT",
+          4170
+        ],
+        [
+          "JAMES",
+          3945
+        ],
+        [
+          "DAVID",
+          3760
+        ],
+        [
+          "JOSE",
+          2675
+        ],
+        [
+          "MARIA",
+          2661
+        ],
+        [
+          "JOSEPH",
+          2608
+        ],
+        [
+          "WILLIAM",
+          2542
+        ],
+        [
+          "THOMAS",
+          2417
+        ],
+        [
+          "RICHARD",
+          2345
+        ],
+        [
+          "DANIEL",
+          2290
+        ],
+        [
+          "MARK",
+          1953
+        ],
+        [
+          "ANTHONY",
+          1793
+        ],
+        [
+          "PAUL",
+          1495
+        ],
+        [
+          "GEORGE",
+          1464
+        ],
+        [
+          "KEVIN",
+          1452
+        ],
+        [
+          "BRIAN",
+          1405
+        ],
+        [
+          "CHRISTOPHER",
+          1399
+        ],
+        [
+          "PETER",
+          1386
+        ],
+        [
+          "JUAN",
+          1386
+        ],
+        [
+          "CHARLES",
+          1383
+        ],
+        [
+          "STEVEN",
+          1312
+        ],
+        [
+          "MARY",
+          1208
+        ],
+        [
+          "EDWARD",
+          1158
+        ],
+        [
+          "ANDREW",
+          1110
+        ],
+        [
+          "MATTHEW",
+          1069
+        ],
+        [
+          "KENNETH",
+          963
+        ],
+        [
+          "SCOTT",
+          950
+        ],
+        [
+          "JEFFREY",
+          948
+        ],
+        [
+          "TIMOTHY",
+          937
+        ],
+        [
+          "LUIS",
+          935
+        ],
+        [
+          "MOHAMMAD",
+          931
+        ],
+        [
+          "ERIC",
+          922
+        ],
+        [
+          "FRANK",
+          913
+        ],
+        [
+          "Michael",
+          884
+        ],
+        [
+          "PATRICK",
+          884
+        ],
+        [
+          "RONALD",
+          872
+        ],
+        [
+          "JENNIFER",
+          824
+        ],
+        [
+          "ELIZABETH",
+          821
+        ],
+        [
+          "STEPHEN",
+          809
+        ],
+        [
+          "GREGORY",
+          801
+        ],
+        [
+          "PATRICIA",
+          796
+        ],
+        [
+          "CARLOS",
+          769
+        ],
+        [
+          "DONALD",
+          756
+        ],
+        [
+          "JASON",
+          749
+        ],
+        [
+          "SUSAN",
+          718
+        ],
+        [
+          "MOHAMMED",
+          712
+        ],
+        [
+          "VICTOR",
+          701
+        ],
+        [
+          "MARTIN",
+          692
+        ]
+      ],
+      "last_names": [
+        [
+          "PATEL",
+          2154
+        ],
+        [
+          "JOHNSON",
+          1561
+        ],
+        [
+          "KIM",
+          1546
+        ],
+        [
+          "WILLIAMS",
+          1482
+        ],
+        [
+          "SMITH",
+          1475
+        ],
+        [
+          "GARCIA",
+          1392
+        ],
+        [
+          "RODRIGUEZ",
+          1264
+        ],
+        [
+          "HERNANDEZ",
+          1231
+        ],
+        [
+          "LEE",
+          1224
+        ],
+        [
+          "MARTINEZ",
+          1181
+        ],
+        [
+          "JONES",
+          1090
+        ],
+        [
+          "BROWN",
+          1087
+        ],
+        [
+          "GONZALEZ",
+          1034
+        ],
+        [
+          "PEREZ",
+          924
+        ],
+        [
+          "LOPEZ",
+          921
+        ],
+        [
+          "DAVIS",
+          818
+        ],
+        [
+          "JACKSON",
+          782
+        ],
+        [
+          "SANCHEZ",
+          736
+        ],
+        [
+          "NGUYEN",
+          698
+        ],
+        [
+          "RAMIREZ",
+          654
+        ],
+        [
+          "TORRES",
+          653
+        ],
+        [
+          "THOMAS",
+          648
+        ],
+        [
+          "HARRIS",
+          643
+        ],
+        [
+          "DIAZ",
+          638
+        ],
+        [
+          "MILLER",
+          623
+        ],
+        [
+          "KHAN",
+          600
+        ],
+        [
+          "WILSON",
+          566
+        ],
+        [
+          "CHEN",
+          543
+        ],
+        [
+          "TAYLOR",
+          536
+        ],
+        [
+          "ANDERSON",
+          533
+        ],
+        [
+          "FLORES",
+          532
+        ],
+        [
+          "ALI",
+          525
+        ],
+        [
+          "MOORE",
+          522
+        ],
+        [
+          "ROBINSON",
+          518
+        ],
+        [
+          "PARK",
+          498
+        ],
+        [
+          "RIVERA",
+          465
+        ],
+        [
+          "GOMEZ",
+          430
+        ],
+        [
+          "SHAH",
+          428
+        ],
+        [
+          "THOMPSON",
+          418
+        ],
+        [
+          "WHITE",
+          406
+        ],
+        [
+          "MARTIN",
+          405
+        ],
+        [
+          "AHMED",
+          404
+        ],
+        [
+          "WALKER",
+          398
+        ],
+        [
+          "MORALES",
+          387
+        ],
+        [
+          "REYES",
+          383
+        ],
+        [
+          "LEWIS",
+          380
+        ],
+        [
+          "GUTIERREZ",
+          365
+        ],
+        [
+          "ALVAREZ",
+          362
+        ],
+        [
+          "ORTIZ",
+          360
+        ],
+        [
+          "LI",
+          354
+        ]
+      ]
+    },
+    "cross_source_metrics": {
+      "cross_source_entities": 5383,
+      "single_source_entities": 199510,
+      "cross_source_ratio": 0.0262722494179889
+    }
+  },
+  "data_quality": {
+    "records_with_first_name": 0.9725308289006473,
+    "records_with_last_name": 0.9719060224093542,
+    "records_with_middle_name": 0.457257936297631,
+    "records_with_employer_id": 0.9096262039379545
+  }
+}

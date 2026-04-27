@@ -83,6 +83,8 @@ class SenzingPipeline:
         middle_name: Optional[str] = None,
         full_name: Optional[str] = None,
         employer_name: Optional[str] = None,
+        title: Optional[str] = None,
+        department: Optional[str] = None,
         data_source: str = "CHICAGO_PEOPLE",
     ) -> Optional[str]:
         """Add a person record to Senzing for resolution.
@@ -109,6 +111,10 @@ class SenzingPipeline:
             record["PRIMARY_NAME_MIDDLE"] = middle_name
         if employer_name:
             record["EMPLOYER_NAME"] = employer_name
+        if title:
+            record["TITLE"] = title
+        if department:
+            record["DEPARTMENT"] = department
 
         record_json = json.dumps(record)
         try:
@@ -148,14 +154,16 @@ class SenzingPipeline:
         self,
         records_df: pd.DataFrame,
         org_names_lookup: Dict[str, str],
+        dept_lookup: Optional[Dict[str, str]] = None,
         data_source: str = "CHICAGO_PEOPLE",
     ) -> Dict[str, Any]:
         """Process a day's worth of person records.
 
         Args:
             records_df: DataFrame with RECORD_ID, FIRST_NAME, LAST_NAME,
-                        MIDDLE_NAME, EMPLOYER_ID columns.
+                        MIDDLE_NAME, EMPLOYER_ID, TITLE columns.
             org_names_lookup: Dict mapping org RECORD_ID to org name.
+            dept_lookup: Optional dict mapping RECORD_ID to department name.
             data_source: Senzing data source name.
 
         Returns:
@@ -177,6 +185,11 @@ class SenzingPipeline:
             middle = middle if pd.notna(middle) else None
             full = row.get("FULL_NAME")
             full = full if pd.notna(full) else None
+            title = row.get("TITLE")
+            title = title if pd.notna(title) else None
+            department = None
+            if dept_lookup:
+                department = dept_lookup.get(row["RECORD_ID"])
 
             result = self.add_person_record(
                 record_id=row["RECORD_ID"],
@@ -185,6 +198,8 @@ class SenzingPipeline:
                 middle_name=middle,
                 full_name=full,
                 employer_name=employer_name,
+                title=title,
+                department=department,
                 data_source=data_source,
             )
             if result is not None:

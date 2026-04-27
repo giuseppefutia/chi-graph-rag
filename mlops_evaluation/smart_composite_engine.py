@@ -103,10 +103,22 @@ class SmartCompositeEngine:
         ('wcc', 0.90),
     ]
 
-    def __init__(self, driver, database: str = "neo4j", seed: int = None):
+    def __init__(self, driver, database: str = "neo4j", seed: int = None,
+                 drift_threshold: float = None, drift_lookback: int = None,
+                 drift_cooldown: int = None, drift_min_day: int = None):
         self.driver = driver
         self.database = database
         self._rng = random.Random(seed)
+
+        # Per-instance overrides for drift detection (fall back to class defaults)
+        if drift_threshold is not None:
+            self.REBUILD_DROP_THRESHOLD = drift_threshold
+        if drift_lookback is not None:
+            self.REBUILD_LOOKBACK = drift_lookback
+        if drift_cooldown is not None:
+            self.REBUILD_COOLDOWN = drift_cooldown
+        if drift_min_day is not None:
+            self.REBUILD_MIN_DAY = drift_min_day
 
         self.day_count = 0
 

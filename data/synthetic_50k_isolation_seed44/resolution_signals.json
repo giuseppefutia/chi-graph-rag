@@ -1,0 +1,35 @@
+{
+  "person_resolution": {
+    "primary": {
+      "name": "name_similarity",
+      "threshold": "runtime parameter (--person-threshold)",
+      "production_default": 0.695,
+      "evaluation_optimal": 0.9,
+      "same_employer_threshold": 0.6
+    },
+    "blocking": {
+      "name": "department_blocking",
+      "assignments": 67481
+    }
+  },
+  "organization_resolution": {
+    "primary": {
+      "name": "name_similarity_with_address",
+      "threshold": 0.3
+    },
+    "validation": {
+      "name": "contract_validation",
+      "vendors": 2540
+    }
+  },
+  "data_generated": {
+    "departments": 20,
+    "organizations": 10000,
+    "org_records": 15660,
+    "contracts": 5000,
+    "contract_records": 7498,
+    "people": 50000,
+    "person_records": 67481,
+    "person_dept_assignments": 67481
+  }
+}
