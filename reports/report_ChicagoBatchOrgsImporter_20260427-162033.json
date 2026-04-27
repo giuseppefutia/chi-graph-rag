@@ -1,0 +1,715 @@
+{
+  "metadata": {
+    "script_name": "ChicagoBatchOrgsImporter",
+    "entity_type": "organization",
+    "timestamp": "20260427-162033",
+    "wandb_run_id": null
+  },
+  "performance": {
+    "metadata": {
+      "script_name": "ChicagoBatchOrgsImporter",
+      "entity_type": "",
+      "day": 0,
+      "timestamp": "2026-04-27T16:20:33.402750"
+    },
+    "summary": {
+      "total_duration_sec": 19.4256,
+      "total_cpu_time_sec": 0.0,
+      "avg_cpu_percent": 0.0,
+      "peak_memory_mb": 0.0,
+      "memory_delta_mb": 0.0,
+      "total_io_read_mb": 0.0,
+      "total_io_write_mb": 0.0,
+      "heap_used_start_mb": 160.32,
+      "heap_used_end_mb": 545.95,
+      "heap_used_peak_mb": 705.84,
+      "heap_used_delta_mb": 385.62,
+      "total_steps": 16,
+      "failed_steps": 0
+    },
+    "steps": [
+      {
+        "step_name": "org_import_new_records",
+        "duration_sec": 0.1483,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 160.32,
+          "heap_used_end_mb": 177.32,
+          "heap_used_peak_mb": 160.32,
+          "heap_used_delta_mb": 17.0,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_find_affected",
+        "duration_sec": 0.5496,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 182.32,
+          "heap_used_end_mb": 477.32,
+          "heap_used_peak_mb": 182.32,
+          "heap_used_delta_mb": 295.0,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_disconnect_affected",
+        "duration_sec": 0.0577,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 482.32,
+          "heap_used_end_mb": 513.32,
+          "heap_used_peak_mb": 482.32,
+          "heap_used_delta_mb": 31.0,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_create_similarity",
+        "duration_sec": 8.0132,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 517.32,
+          "heap_used_end_mb": 263.92,
+          "heap_used_peak_mb": 705.84,
+          "heap_used_delta_mb": -253.4,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_run_clustering",
+        "duration_sec": 0.4234,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 268.92,
+          "heap_used_end_mb": 433.92,
+          "heap_used_peak_mb": 343.92,
+          "heap_used_delta_mb": 165.0,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_create_clusters",
+        "duration_sec": 0.0726,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 438.92,
+          "heap_used_end_mb": 496.92,
+          "heap_used_peak_mb": 438.92,
+          "heap_used_delta_mb": 58.0,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_cleanup_labels",
+        "duration_sec": 0.03,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 500.92,
+          "heap_used_end_mb": 512.92,
+          "heap_used_peak_mb": 500.92,
+          "heap_used_delta_mb": 12.0,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_check_cross_entity",
+        "duration_sec": 0.0349,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 517.92,
+          "heap_used_end_mb": 546.92,
+          "heap_used_peak_mb": 517.92,
+          "heap_used_delta_mb": 29.0,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_import_new_records",
+        "duration_sec": 0.1437,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 618.5,
+          "heap_used_end_mb": 633.5,
+          "heap_used_peak_mb": 618.5,
+          "heap_used_delta_mb": 15.0,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_find_affected",
+        "duration_sec": 0.5947,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 638.5,
+          "heap_used_end_mb": 354.85,
+          "heap_used_peak_mb": 638.5,
+          "heap_used_delta_mb": -283.65,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_disconnect_affected",
+        "duration_sec": 0.0559,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 358.85,
+          "heap_used_end_mb": 397.85,
+          "heap_used_peak_mb": 358.85,
+          "heap_used_delta_mb": 39.0,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_create_similarity",
+        "duration_sec": 8.5142,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 401.85,
+          "heap_used_end_mb": 251.95,
+          "heap_used_peak_mb": 401.85,
+          "heap_used_delta_mb": -149.9,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_run_clustering",
+        "duration_sec": 0.62,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 256.95,
+          "heap_used_end_mb": 425.95,
+          "heap_used_peak_mb": 256.95,
+          "heap_used_delta_mb": 169.0,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_create_clusters",
+        "duration_sec": 0.0816,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 429.95,
+          "heap_used_end_mb": 492.95,
+          "heap_used_peak_mb": 429.95,
+          "heap_used_delta_mb": 63.0,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_cleanup_labels",
+        "duration_sec": 0.0417,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 497.95,
+          "heap_used_end_mb": 509.95,
+          "heap_used_peak_mb": 497.95,
+          "heap_used_delta_mb": 12.0,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      },
+      {
+        "step_name": "org_check_cross_entity",
+        "duration_sec": 0.0441,
+        "cpu": {
+          "cpu_time_user_sec": 0.0,
+          "cpu_time_system_sec": 0.0,
+          "cpu_time_total_sec": 0.0,
+          "cpu_percent_avg": 0.0,
+          "cpu_percent_max": 0.0,
+          "cpu_percent_min": 0.0,
+          "num_samples": 0
+        },
+        "memory": {
+          "memory_rss_start_mb": 0.0,
+          "memory_rss_end_mb": 0.0,
+          "memory_rss_peak_mb": 0.0,
+          "memory_rss_delta_mb": 0.0,
+          "memory_vms_start_mb": 0.0,
+          "memory_vms_end_mb": 0.0,
+          "memory_percent": 0.0
+        },
+        "io": {
+          "io_read_mb": 0.0,
+          "io_write_mb": 0.0,
+          "io_read_count": 0,
+          "io_write_count": 0
+        },
+        "neo4j": {
+          "heap_used_start_mb": 514.95,
+          "heap_used_end_mb": 545.95,
+          "heap_used_peak_mb": 514.95,
+          "heap_used_delta_mb": 31.0,
+          "heap_max_mb": 2048.0,
+          "page_cache_hit_ratio": 0.0,
+          "query_count": 0
+        },
+        "success": true,
+        "error": null
+      }
+    ]
+  },
+  "neo4j": {
+    "summary": {
+      "total_duration_sec": 39.22,
+      "heap_max_mb": 2048.0,
+      "heap_used_initial_mb": 744.1,
+      "heap_used_final_mb": 549.95,
+      "heap_used_peak_mb": 744.1,
+      "heap_used_delta_mb": -194.15
+    },
+    "snapshot_count": 13
+  },
+  "entity_metrics": {
+    "records_created": 0,
+    "records_processed": 0,
+    "duplicate_records_found": 0,
+    "person_records_created": 0,
+    "person_records_processed": 0,
+    "contract_records_created": 0,
+    "contracts_created": 0,
+    "vendors_created": 0,
+    "departments_linked": 0,
+    "license_records_created": 0,
+    "license_types_created": 0,
+    "organizations_created": 0,
+    "similarity_relationships": 0,
+    "wcc_node_count": 0,
+    "wcc_relationship_count": 0,
+    "wcc_component_count": 0,
+    "clusters_created": 1375,
+    "person_entities_created": 0,
+    "organization_groups_created": 0,
+    "department_groups_created": 0,
+    "resolution_matches": 0,
+    "singleton_clusters": 0,
+    "min_cluster_size": 0,
+    "max_cluster_size": 0,
+    "avg_cluster_size": 0.0,
+    "median_cluster_size": 0.0,
+    "louvain_node_count": 0,
+    "louvain_relationship_count": 0,
+    "louvain_communities": 0,
+    "louvain_modularity": 0.0,
+    "new_records_imported": 182,
+    "affected_records": 2874,
+    "disconnected_relationships": 2200,
+    "orphaned_clusters_deleted": 1271,
+    "new_similarity_edges": 1882,
+    "dba_matches": 1593,
+    "affected_people_count": 6581,
+    "similarity_mode": "address_match"
+  },
+  "quality_metrics": {
+    "total_organizations": 15253,
+    "total_clusters": 10385,
+    "avg_orgs_per_cluster": 1.4687530091478134,
+    "max_orgs_per_cluster": 10,
+    "singleton_clusters": 7641
+  }
+}

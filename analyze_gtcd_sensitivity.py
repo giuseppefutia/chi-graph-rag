@@ -263,8 +263,7 @@ def plot_ews_trigger_days(df: pd.DataFrame, out_dir: Path):
     ax.set_yticklabels([str(r) for r in pivot.index])
     ax.set_xlabel("Kpersist", fontsize=18)
     ax.set_ylabel("W  (window size)", fontsize=18)
-    ax.set_title("EWS @ 50K -- Trigger Day (1 shock seed=42, 3 no-shock seeds 42/43/44)\n"
-                "TP=1, FP=0. blue box = paper config W=5 K=3", fontsize=20)
+    ax.set_title("EWS @ 50K - Trigger Day (1 shock seed=42, 3 no-shock seeds 42/43/44)", fontsize=20)
     rows_idx = list(pivot.index)
     cols_idx = list(pivot.columns)
     paper_i = rows_idx.index(5) if 5 in rows_idx else None
