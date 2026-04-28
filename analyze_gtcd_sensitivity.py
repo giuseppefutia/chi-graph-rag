@@ -38,7 +38,8 @@ SHOCK_DAY = 15  # persistent shock injected at day 15
 
 SHOCK_5K = [
     "results/experiments_shock/integrated_report_K1_smart_shock_20260306_121819.json",
-    "results/experiments_shock/integrated_report_K1_smart_shock_20260306_124404.json",
+    "results/experiments_shock/integrated_report_K1_smart_shock_seed43_20260428_003328.json",
+    "results/experiments_shock/integrated_report_K1_smart_shock_seed44_20260428_002501.json",
 ]
 NO_SHOCK_5K = [
     "results/experiments/integrated_report_E4_incremental_louvain_baseline_20260227_113921.json",
@@ -48,6 +49,8 @@ NO_SHOCK_5K = [
 
 SHOCK_50K = [
     "results/experiments_50k_shock/integrated_report_K1_50k_smart_shock_20260413_070804.json",
+    "results/experiments_50k_shock_multiseed/integrated_report_K1_50k_shock_collab_seed43_20260427_191622.json",
+    "results/experiments_50k_shock_multiseed/integrated_report_K1_50k_shock_collab_seed44_20260427_193458.json",
 ]
 # Populate after running 50K no-shock with GIM enabled (see instructions at end):
 NO_SHOCK_50K = [
@@ -230,7 +233,7 @@ def plot_ccer_heatmaps(df: pd.DataFrame, out_dir: Path):
                 val = pivot.iloc[i, j]
                 txt = f"{val:.2f}" if not np.isnan(val) else "–"
                 bold = "bold" if (i == paper_i and j == paper_j) else "normal"
-                color = "white" if val < 0.35 or val > 0.75 else "black"
+                color = "black" if val < 0.35 or val > 0.75 else "black"
                 ax.text(j, i, txt, ha="center", va="center",
                         fontsize=15, fontweight=bold, color=color)
                 if i == paper_i and j == paper_j:
@@ -239,8 +242,9 @@ def plot_ccer_heatmaps(df: pd.DataFrame, out_dir: Path):
                         lw=2, edgecolor="blue", facecolor="none"))
 
     fig.suptitle("CCER Slope-Reversal Detector - Parameter Sensitivity\n"
-                 "(5K scale, 2 shock + 3 no-shock, blue box = paper config W=3 M=2)",
-                 fontsize=22)
+             "(5K scale, 3 shock seeds 42/43/44 + 3 no-shock seeds 42/43/44) "
+            #  "blue box = paper config W=3 M=2)", 
+             ,fontsize=22)
     plt.tight_layout()
     for ext in ["png", "pdf"]:
         fig.savefig(out_dir / f"ccer_5k_sensitivity.{ext}", dpi=150, bbox_inches='tight')
@@ -249,41 +253,56 @@ def plot_ccer_heatmaps(df: pd.DataFrame, out_dir: Path):
 
 
 def plot_ews_trigger_days(df: pd.DataFrame, out_dir: Path):
-    pivot = df.pivot(index="W", columns="Kpersist", values="trigger_day")
-    data = pivot.values.astype(float)
-    masked = np.ma.masked_invalid(data)
+    # Use average trigger day across all seeds for each cell
+    # Re-compute from raw data
+    shock_series = [extract_series(p, "edge_weight_std") for p in SHOCK_50K]
+    shock_series = [s for s in shock_series if s is not None]
 
+    W_vals = sorted(df["W"].unique())
+    K_vals = sorted(df["Kpersist"].unique())
+
+    avg_data = np.zeros((len(W_vals), len(K_vals)))
+    for i, W in enumerate(W_vals):
+        for j, K in enumerate(K_vals):
+            days = []
+            for s in shock_series:
+                t = detect_ews(s, W, K)
+                if t is not None and t >= SHOCK_DAY:
+                    days.append(t)
+            avg_data[i, j] = np.mean(days) if days else float("nan")
+
+    masked = np.ma.masked_invalid(avg_data)
     fig, ax = plt.subplots(figsize=(10, 5))
     im = ax.imshow(masked, vmin=SHOCK_DAY, vmax=29, cmap="RdYlGn_r", aspect="auto")
     ax.tick_params(axis='x', labelsize=16)
     ax.tick_params(axis='y', labelsize=16)
-    ax.set_xticks(range(len(pivot.columns)))
-    ax.set_xticklabels([str(c) for c in pivot.columns])
-    ax.set_yticks(range(len(pivot.index)))
-    ax.set_yticklabels([str(r) for r in pivot.index])
+    ax.set_xticks(range(len(K_vals)))
+    ax.set_xticklabels([str(c) for c in K_vals])
+    ax.set_yticks(range(len(W_vals)))
+    ax.set_yticklabels([str(r) for r in W_vals])
     ax.set_xlabel("Kpersist", fontsize=18)
     ax.set_ylabel("W  (window size)", fontsize=18)
-    ax.set_title("EWS @ 50K - Trigger Day (1 shock seed=42, 3 no-shock seeds 42/43/44)", fontsize=20)
-    rows_idx = list(pivot.index)
-    cols_idx = list(pivot.columns)
-    paper_i = rows_idx.index(5) if 5 in rows_idx else None
-    paper_j = cols_idx.index(3) if 3 in cols_idx else None
+    ax.set_title(
+        "EWS @ 50K - Mean Trigger Day across seeds 42/43/44\n"
+        "(3 shock + 3 no-shock trajectories; TP=3, TN=3 for $K_{persist}\\geq3$)",
+        fontsize=18)
 
-    for i in range(len(rows_idx)):
-        for j in range(len(cols_idx)):
-            val = data[i, j]
-            txt = str(int(val)) if not np.isnan(val) else "–"
+    paper_i = W_vals.index(5) if 5 in W_vals else None
+    paper_j = K_vals.index(3) if 3 in K_vals else None
+
+    for i in range(len(W_vals)):
+        for j in range(len(K_vals)):
+            val = avg_data[i, j]
+            txt = f"{val:.1f}" if not np.isnan(val) else "-"
             ax.text(j, i, txt, ha="center", va="center", fontsize=14)
             if i == paper_i and j == paper_j:
                 ax.add_patch(plt.Rectangle(
                     (j - 0.5, i - 0.5), 1, 1,
                     lw=2, edgecolor="blue", facecolor="none"))
 
-
-    asd = plt.colorbar(im, ax=ax)
-    asd.set_label("Trigger Day (post-shock)", fontsize=16)
-    asd.ax.tick_params(labelsize=14)
-    # increase trigger day text size and bold paper config
+    cbar = plt.colorbar(im, ax=ax)
+    cbar.set_label("Mean Trigger Day (post-shock)", fontsize=16)
+    cbar.ax.tick_params(labelsize=14)
     plt.tight_layout()
     for ext in ["png", "pdf"]:
         fig.savefig(out_dir / f"ews_50k_trigger_days.{ext}", dpi=150, bbox_inches='tight')
@@ -350,34 +369,6 @@ def latex_ews(df: pd.DataFrame) -> str:
 # 8.  Summary + instructions
 # ---------------------------------------------------------------------------
 
-NO_SHOCK_INSTRUCTIONS = """
-╔══════════════════════════════════════════════════════════════════╗
-║  TO COMPLETE EWS @ 50K TN VALIDATION (3 runs needed)            ║
-╠══════════════════════════════════════════════════════════════════╣
-║  The existing 50K no-shock files have empty gim_metrics because  ║
-║  they were run with an older pipeline version. Re-run with the   ║
-║  same config as K1 but using non-shock 50K data:                 ║
-║                                                                  ║
-║  1. Generate no-shock 50K data (if not already present):         ║
-║     python -m mlops_evaluation.integrated_synthetic_generator \\  ║
-║       --num-records 50000 --num-days 30 --seed 42 \\             ║
-║       --output-dir data/synthetic_50k_noshock                    ║
-║     (repeat for seeds 43 and 44)                                 ║
-║                                                                  ║
-║  2. Run the experiment (mirror K1 config, no shock):             ║
-║     python -m mlops_evaluation.experiment_runner_integrated \\   ║
-║       --person-data data/synthetic_50k_noshock/... \\            ║
-║       --seed 42 --num-days 30 --decision-engine smart \\         ║
-║       --similarity-threshold 0.70 --suppress-engine-rebuilds \\  ║
-║       --enable-cascading --enable-contract-signal \\             ║
-║       --output-dir results/experiments_50k_noshock \\            ║
-║       --experiment-name "E4_50k_noshock_seed42"                  ║
-║                                                                  ║
-║  3. Add the 3 output paths to NO_SHOCK_50K list at top of        ║
-║     this script and re-run.                                       ║
-╚══════════════════════════════════════════════════════════════════╝
-"""
-
 def print_summary(df_ccer: pd.DataFrame, df_ews: pd.DataFrame):
     print("\n" + "=" * 60)
     print("CCER @ 5K — paper params (W=3, M=2.0)")
@@ -434,9 +425,6 @@ def main():
     print("  LaTeX tables written.")
 
     print_summary(df_ccer, df_ews)
-
-    if not NO_SHOCK_50K:
-        print(NO_SHOCK_INSTRUCTIONS)
 
 
 if __name__ == "__main__":

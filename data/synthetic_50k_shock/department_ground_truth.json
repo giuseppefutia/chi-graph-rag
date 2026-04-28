@@ -1,0 +1,107 @@
+{
+  "metadata": {
+    "num_departments": 20
+  },
+  "entities": {
+    "DEPT_00001": {
+      "name": "CHICAGO POLICE DEPARTMENT",
+      "abbrev": "CPD",
+      "category": "PUBLIC_SAFETY"
+    },
+    "DEPT_00002": {
+      "name": "CHICAGO FIRE DEPARTMENT",
+      "abbrev": "CFD",
+      "category": "PUBLIC_SAFETY"
+    },
+    "DEPT_00003": {
+      "name": "DEPARTMENT OF FAMILY AND SUPPORT SERVICES",
+      "abbrev": "DFSS",
+      "category": "SOCIAL_SERVICES"
+    },
+    "DEPT_00004": {
+      "name": "CHICAGO DEPARTMENT OF TRANSPORTATION",
+      "abbrev": "CDOT",
+      "category": "INFRASTRUCTURE"
+    },
+    "DEPT_00005": {
+      "name": "DEPARTMENT OF HUMAN RESOURCES",
+      "abbrev": "DHR",
+      "category": "ADMINISTRATIVE"
+    },
+    "DEPT_00006": {
+      "name": "CHICAGO DEPARTMENT OF PUBLIC HEALTH",
+      "abbrev": "CDPH",
+      "category": "HEALTH"
+    },
+    "DEPT_00007": {
+      "name": "DEPARTMENT OF BUILDINGS",
+      "abbrev": "DOB",
+      "category": "INFRASTRUCTURE"
+    },
+    "DEPT_00008": {
+      "name": "CHICAGO DEPARTMENT OF AVIATION",
+      "abbrev": "CDA",
+      "category": "INFRASTRUCTURE"
+    },
+    "DEPT_00009": {
+      "name": "DEPARTMENT OF WATER MANAGEMENT",
+      "abbrev": "DWM",
+      "category": "INFRASTRUCTURE"
+    },
+    "DEPT_00010": {
+      "name": "DEPARTMENT OF HOUSING",
+      "abbrev": "DOH",
+      "category": "SOCIAL_SERVICES"
+    },
+    "DEPT_00011": {
+      "name": "DEPARTMENT OF STREETS AND SANITATION",
+      "abbrev": "DSS",
+      "category": "INFRASTRUCTURE"
+    },
+    "DEPT_00012": {
+      "name": "DEPARTMENT OF PLANNING AND DEVELOPMENT",
+      "abbrev": "DPD",
+      "category": "ADMINISTRATIVE"
+    },
+    "DEPT_00013": {
+      "name": "DEPARTMENT OF FINANCE",
+      "abbrev": "DOF",
+      "category": "ADMINISTRATIVE"
+    },
+    "DEPT_00014": {
+      "name": "OFFICE OF EMERGENCY MANAGEMENT AND COMMUNICATIONS",
+      "abbrev": "OEMC",
+      "category": "PUBLIC_SAFETY"
+    },
+    "DEPT_00015": {
+      "name": "DEPARTMENT OF FLEET AND FACILITY MANAGEMENT",
+      "abbrev": "DFFM",
+      "category": "ADMINISTRATIVE"
+    },
+    "DEPT_00016": {
+      "name": "DEPARTMENT OF CULTURAL AFFAIRS AND SPECIAL EVENTS",
+      "abbrev": "DCASE",
+      "category": "CULTURAL"
+    },
+    "DEPT_00017": {
+      "name": "DEPARTMENT OF BUSINESS AFFAIRS AND CONSUMER PROTECTION",
+      "abbrev": "BACP",
+      "category": "ADMINISTRATIVE"
+    },
+    "DEPT_00018": {
+      "name": "DEPARTMENT OF LAW",
+      "abbrev": "DOL",
+      "category": "ADMINISTRATIVE"
+    },
+    "DEPT_00019": {
+      "name": "OFFICE OF THE MAYOR",
+      "abbrev": "MAYOR",
+      "category": "EXECUTIVE"
+    },
+    "DEPT_00020": {
+      "name": "DEPARTMENT OF PROCUREMENT SERVICES",
+      "abbrev": "DPS",
+      "category": "ADMINISTRATIVE"
+    }
+  }
+}
